@@ -239,6 +239,20 @@ class StaticAssetTests(unittest.TestCase):
         css = Path("app/static/styles.css").read_text()
         self.assertIn(".player[hidden] { display: none; }", css)
 
+    def test_player_has_previous_and_next_controls(self):
+        html = Path("app/static/index.html").read_text()
+        script = Path("app/static/app.js").read_text()
+        self.assertIn('id="previous"', html)
+        self.assertIn('id="next"', html)
+        self.assertIn("playRelative(-1)", script)
+        self.assertIn("playRelative(1)", script)
+
+    def test_player_registers_lock_screen_track_controls(self):
+        script = Path("app/static/app.js").read_text()
+        self.assertIn("setActionHandler('previoustrack'", script)
+        self.assertIn("setActionHandler('nexttrack'", script)
+        self.assertIn("new MediaMetadata", script)
+
     def test_add_tab_contains_protected_url_form(self):
         html = Path("app/static/index.html").read_text()
         script = Path("app/static/app.js").read_text()

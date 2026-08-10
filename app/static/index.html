@@ -80,7 +80,11 @@
   </main>
 
   <footer class="player" id="player" hidden>
-    <button id="toggle" class="play" type="button" aria-label="Reproducir">▶</button>
+    <div class="player-controls" aria-label="Controles de reproducción">
+      <button id="previous" class="skip" type="button" aria-label="Canción anterior">◀◀</button>
+      <button id="toggle" class="play" type="button" aria-label="Reproducir">▶</button>
+      <button id="next" class="skip" type="button" aria-label="Canción siguiente">▶▶</button>
+    </div>
     <div class="now">
       <span>Ahora suena</span>
       <strong id="now-title">—</strong>

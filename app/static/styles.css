@@ -49,9 +49,13 @@ h2 { margin: 0; font: 900 clamp(2.2rem, 5vw, 5rem)/.9 Impact, sans-serif; text-t
 .empty { padding: 70px 0; }
 .empty span { font: 900 clamp(2rem, 5vw, 4rem)/1 Impact, sans-serif; text-transform: uppercase; color: var(--rust); }
 .empty p { font-size: 1.1rem; }
-.player { position: fixed; z-index: 15; left: 0; right: 0; bottom: 0; min-height: 96px; background: var(--ink); color: var(--paper); display: grid; grid-template-columns: 56px minmax(160px, 1fr) auto minmax(180px, 2fr) auto minmax(120px, .6fr); align-items: center; gap: 18px; padding: 16px clamp(18px, 4vw, 60px); box-shadow: 0 -8px 30px rgba(36,25,21,.2); }
+.player { position: fixed; z-index: 15; left: 0; right: 0; bottom: 0; min-height: 96px; background: var(--ink); color: var(--paper); display: grid; grid-template-columns: 144px minmax(160px, 1fr) auto minmax(180px, 2fr) auto minmax(120px, .6fr); align-items: center; gap: 18px; padding: 16px clamp(18px, 4vw, 60px); box-shadow: 0 -8px 30px rgba(36,25,21,.2); }
 .player[hidden] { display: none; }
+.player-controls { display: flex; align-items: center; justify-content: space-between; gap: 7px; }
+.player-controls button { flex: 0 0 auto; }
 .play { width: 52px; height: 52px; border-radius: 50%; border: 2px solid var(--copper); background: transparent; color: var(--copper); cursor: pointer; }
+.skip { width: 38px; height: 42px; border: 0; background: transparent; color: var(--paper); cursor: pointer; font: 900 .72rem/1 Arial, sans-serif; letter-spacing: -.12em; }
+.skip:hover { color: var(--copper); }
 .now { overflow: hidden; }
 .now span { display: block; color: var(--copper); text-transform: uppercase; letter-spacing: .14em; font-size: .58rem; margin-bottom: 5px; }
 .now strong { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
@@ -100,7 +104,7 @@ input[type="range"] { accent-color: var(--copper); width: 100%; }
   .add-copy { border-right: 0; border-bottom: 2px solid var(--ink); }
   .import-panel { min-height: 520px; padding: 52px 24px 70px; }
   .panel-number { font-size: 13rem; top: -45px; }
-  .player { grid-template-columns: 48px 1fr auto; gap: 10px; padding: 12px 16px; }
+  .player { grid-template-columns: 144px minmax(0, 1fr); gap: 10px; padding: 12px 16px; }
   .player #progress { grid-column: 1 / -1; grid-row: 2; }
   .player #current, .player #duration, .player .volume { display: none; }
 }
