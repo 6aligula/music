@@ -209,3 +209,9 @@ progress.addEventListener('input', () => { if (audio.duration) audio.currentTime
 volume.addEventListener('input', () => { audio.volume = volume.value; });
 audio.volume = volume.value;
 loadTracks();
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/service-worker.js').catch(() => {});
+  });
+}

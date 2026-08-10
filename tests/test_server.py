@@ -239,6 +239,25 @@ class StaticAssetTests(unittest.TestCase):
         css = Path("app/static/styles.css").read_text()
         self.assertIn(".player[hidden] { display: none; }", css)
 
+    def test_page_exposes_installable_pwa_metadata(self):
+        html = Path("app/static/index.html").read_text()
+        self.assertIn('rel="manifest" href="/manifest.json"', html)
+        self.assertIn('rel="apple-touch-icon"', html)
+        self.assertIn('name="apple-mobile-web-app-capable" content="yes"', html)
+        manifest = json.loads(Path("app/static/manifest.json").read_text())
+        self.assertEqual(manifest["display"], "standalone")
+        self.assertEqual(manifest["start_url"], "/")
+
+    def test_pwa_registers_service_worker_without_caching_audio_or_api(self):
+        script = Path("app/static/app.js").read_text()
+        worker_path = Path("app/static/service-worker.js")
+        self.assertTrue(worker_path.exists())
+        worker = worker_path.read_text()
+        self.assertIn("serviceWorker.register('/service-worker.js')", script)
+        self.assertIn("'/media/'", worker)
+        self.assertIn("'/api/'", worker)
+        self.assertIn("event.respondWith(fetch(request))", worker)
+
     def test_player_has_previous_and_next_controls(self):
         html = Path("app/static/index.html").read_text()
         script = Path("app/static/app.js").read_text()

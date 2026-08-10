@@ -15,6 +15,15 @@ Desde la pestaña **Añadir música**, introduce una URL HTTPS y la contraseña 
 
 También puedes copiar archivos MP3 directamente al directorio `music/`; la biblioteca los detecta sin reconstruir ni reiniciar el contenedor.
 
+## Instalar como PWA en iPhone
+
+1. Abre `https://elmasarrecho.store` en Safari.
+2. Pulsa **Compartir**.
+3. Selecciona **Añadir a pantalla de inicio**.
+4. Abre **El Más Arrecho** desde el nuevo icono.
+
+La interfaz se instala en modo independiente y conserva la reproducción en segundo plano. Los MP3 y la API permanecen fuera de la caché del service worker para no llenar el almacenamiento del dispositivo ni servir una biblioteca desactualizada.
+
 ## Despliegue
 
 ```bash
