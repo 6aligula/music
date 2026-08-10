@@ -186,6 +186,10 @@ if (savedPassword) document.querySelector('#import-password').value = savedPassw
 if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('previoustrack', () => playRelative(-1));
   navigator.mediaSession.setActionHandler('nexttrack', () => playRelative(1));
+  // Safari en iPhone muestra estos dos botones como ±10 s aunque sea una playlist.
+  // Los reutilizamos para que cambien de canción desde la pantalla bloqueada.
+  navigator.mediaSession.setActionHandler('seekbackward', () => playRelative(-1));
+  navigator.mediaSession.setActionHandler('seekforward', () => playRelative(1));
   navigator.mediaSession.setActionHandler('play', () => audio.play());
   navigator.mediaSession.setActionHandler('pause', () => audio.pause());
 }

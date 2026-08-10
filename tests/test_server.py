@@ -253,6 +253,11 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn("setActionHandler('nexttrack'", script)
         self.assertIn("new MediaMetadata", script)
 
+    def test_player_maps_ios_seek_controls_to_track_navigation(self):
+        script = Path("app/static/app.js").read_text()
+        self.assertIn("setActionHandler('seekbackward'", script)
+        self.assertIn("setActionHandler('seekforward'", script)
+
     def test_add_tab_contains_protected_url_form(self):
         html = Path("app/static/index.html").read_text()
         script = Path("app/static/app.js").read_text()
