@@ -1,3 +1,4 @@
+.env
 music/*.mp3
 music/*.part
 music/*.webp

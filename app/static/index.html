@@ -17,33 +17,65 @@
     <p class="signal"><i></i> señal en directo</p>
   </header>
 
-  <main>
-    <section class="hero">
-      <div class="hero-copy">
-        <p class="eyebrow">Archivo personal · selección sin algoritmo</p>
-        <h1>Sube el volumen.<br><em>Lo demás sobra.</em></h1>
-        <p class="intro">Una colección hecha a mano, tema a tema. Sin anuncios, sin recomendaciones, sin ruido entre canciones.</p>
-      </div>
-      <div class="deck" aria-hidden="true">
-        <div class="record" id="record"><span></span></div>
-        <div class="needle"></div>
-        <div class="deck-label">EMA<br><small>33⅓</small></div>
-      </div>
-    </section>
+  <nav class="tabs" aria-label="Secciones">
+    <button class="tab active" type="button" data-view="library" aria-selected="true">Escuchar</button>
+    <button class="tab" type="button" data-view="add" aria-selected="false">Añadir música</button>
+  </nav>
 
-    <section class="library" aria-labelledby="library-title">
-      <div class="section-head">
-        <div>
-          <p class="eyebrow">La colección</p>
-          <h2 id="library-title">Temas guardados</h2>
+  <main>
+    <div id="library-view" class="view">
+      <section class="hero">
+        <div class="hero-copy">
+          <p class="eyebrow">Archivo personal · selección sin algoritmo</p>
+          <h1>Sube el volumen.<br><em>Lo demás sobra.</em></h1>
+          <p class="intro">Una colección hecha a mano, tema a tema. Sin anuncios, sin recomendaciones, sin ruido entre canciones.</p>
         </div>
-        <p class="counter"><strong id="count">—</strong> pistas</p>
+        <div class="deck" aria-hidden="true">
+          <div class="record" id="record"><span></span></div>
+          <div class="needle"></div>
+          <div class="deck-label">EMA<br><small>33⅓</small></div>
+        </div>
+      </section>
+
+      <section class="library" aria-labelledby="library-title">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">La colección</p>
+            <h2 id="library-title">Temas guardados</h2>
+          </div>
+          <p class="counter"><strong id="count">—</strong> pistas</p>
+        </div>
+        <div id="empty" class="empty" hidden>
+          <span>La aguja está lista.</span>
+          <p>La primera canción está en camino.</p>
+        </div>
+        <ol id="tracks" class="tracks" aria-live="polite"></ol>
+      </section>
+    </div>
+
+    <section id="add-view" class="view add-view" hidden aria-labelledby="add-title">
+      <div class="add-copy">
+        <p class="eyebrow">Entrada directa al archivo</p>
+        <h1 id="add-title">Pega.<br><em>Guarda.</em><br>Escucha.</h1>
+        <p class="intro">Añade el enlace de una canción. La descargamos en MP3 y aparecerá sola en tu colección.</p>
       </div>
-      <div id="empty" class="empty" hidden>
-        <span>La aguja está lista.</span>
-        <p>La primera canción está en camino.</p>
+      <div class="import-panel">
+        <p class="panel-number" aria-hidden="true">+1</p>
+        <form id="import-form">
+          <label for="source-url">URL de la canción</label>
+          <input id="source-url" name="url" type="url" inputmode="url" autocomplete="url" placeholder="https://…" required maxlength="2048">
+          <label for="import-password">Contraseña para añadir</label>
+          <input id="import-password" name="password" type="password" autocomplete="current-password" required>
+          <button id="import-submit" class="import-submit" type="submit">Añadir a la colección</button>
+        </form>
+        <div id="import-status" class="import-status" role="status" aria-live="polite" hidden>
+          <span class="status-mark" aria-hidden="true"></span>
+          <div>
+            <strong id="status-title">Preparando…</strong>
+            <p id="status-detail">Estamos procesando el enlace.</p>
+          </div>
+        </div>
       </div>
-      <ol id="tracks" class="tracks" aria-live="polite"></ol>
     </section>
   </main>
 

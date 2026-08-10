@@ -1,12 +1,34 @@
+import io
 import json
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from app.server import make_server, parse_byte_range, scan_tracks
+from app.server import (
+    CobaltImporter,
+    ImportManager,
+    make_server,
+    parse_byte_range,
+    safe_mp3_filename,
+    scan_tracks,
+    validate_source_url,
+)
+
+
+class FakeImportManager:
+    def __init__(self):
+        self.urls = []
+
+    def submit(self, url):
+        self.urls.append(url)
+        return {"id": "job-1", "status": "queued"}
+
+    def get(self, job_id):
+        return {"id": job_id, "status": "done", "track": {"title": "Tema"}}
 
 
 class ScanTracksTests(unittest.TestCase):
@@ -33,10 +55,197 @@ class ByteRangeTests(unittest.TestCase):
         self.assertEqual(parse_byte_range("bytes=-3", 10), (7, 9))
 
 
+class SourceUrlTests(unittest.TestCase):
+    def test_accepts_only_public_https_urls(self):
+        self.assertEqual(validate_source_url("https://example.com/video"), "https://example.com/video")
+        for value in ("http://example.com/video", "file:///etc/passwd", "https://localhost/video", "not-a-url"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                validate_source_url(value)
+
+
+class FilenameTests(unittest.TestCase):
+    def test_sanitizes_remote_filename_and_forces_mp3(self):
+        self.assertEqual(safe_mp3_filename("../../Tema\x00 raro.webm"), "Tema raro.mp3")
+
+
+class CobaltImporterTests(unittest.TestCase):
+    def test_downloads_tunnel_result_atomically_as_mp3(self):
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                self.close()
+
+        calls = []
+
+        def opener(request, timeout):
+            calls.append((request.full_url, request.data, timeout))
+            if request.data is not None:
+                return Response(json.dumps({
+                    "status": "tunnel",
+                    "url": "https://media.example/file",
+                    "filename": "Artista - Tema.webm",
+                }).encode())
+            return Response(b"mp3-data")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            result = CobaltImporter("https://cobalt.example/", opener=opener).download(
+                "https://video.example/watch/123", Path(tmp)
+            )
+            self.assertEqual(result["filename"], "Artista - Tema.mp3")
+            self.assertEqual((Path(tmp) / result["filename"]).read_bytes(), b"mp3-data")
+            self.assertEqual(len(calls), 2)
+
+
+    def test_falls_back_when_first_instance_fails(self):
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                self.close()
+
+        def opener(request, timeout):
+            if request.full_url == "https://one.example/":
+                raise HTTPError(request.full_url, 403, "Forbidden", None, None)
+            if request.data is not None:
+                return Response(json.dumps({
+                    "status": "tunnel",
+                    "url": "https://media.example/file",
+                    "filename": "Tema.mp3",
+                }).encode())
+            return Response(b"mp3")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            importer = CobaltImporter(
+                ["https://one.example/", "https://two.example/"], opener=opener
+            )
+            result = importer.download("https://video.example/1", Path(tmp))
+            self.assertEqual(result["filename"], "Tema.mp3")
+
+
+    def test_uses_injected_stream_downloader(self):
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                self.close()
+
+        calls = []
+
+        def opener(request, timeout):
+            return Response(json.dumps({
+                "status": "tunnel",
+                "url": "https://media.example/file",
+                "filename": "Tema.mp3",
+            }).encode())
+
+        def stream_downloader(url, destination, max_bytes):
+            calls.append((url, max_bytes))
+            destination.write_bytes(b"audio")
+            return 5
+
+        with tempfile.TemporaryDirectory() as tmp:
+            importer = CobaltImporter(
+                "https://cobalt.example/",
+                opener=opener,
+                stream_downloader=stream_downloader,
+            )
+            result = importer.download("https://video.example/1", Path(tmp))
+            self.assertEqual(result["bytes"], 5)
+            self.assertEqual(calls[0][0], "https://media.example/file")
+
+
+    def test_uses_injected_api_requester(self):
+        calls = []
+
+        def api_requester(endpoint, payload):
+            calls.append((endpoint, payload["url"]))
+            return {
+                "status": "tunnel",
+                "url": "https://media.example/file",
+                "filename": "Tema.mp3",
+            }
+
+        def stream_downloader(url, destination, max_bytes):
+            destination.write_bytes(b"audio")
+            return 5
+
+        with tempfile.TemporaryDirectory() as tmp:
+            importer = CobaltImporter(
+                "https://cobalt.example/",
+                api_requester=api_requester,
+                stream_downloader=stream_downloader,
+            )
+            importer.download("https://video.example/1", Path(tmp))
+            self.assertEqual(calls, [("https://cobalt.example/", "https://video.example/1")])
+
+
+    def test_retries_instances_after_transient_failure(self):
+        attempts = []
+
+        def api_requester(endpoint, payload):
+            attempts.append(endpoint)
+            if len(attempts) == 1:
+                raise ValueError("temporal")
+            return {
+                "status": "tunnel",
+                "url": "https://media.example/file",
+                "filename": "Tema.mp3",
+            }
+
+        def stream_downloader(url, destination, max_bytes):
+            destination.write_bytes(b"audio")
+            return 5
+
+        with tempfile.TemporaryDirectory() as tmp:
+            importer = CobaltImporter(
+                "https://cobalt.example/",
+                api_requester=api_requester,
+                stream_downloader=stream_downloader,
+                attempts=2,
+                retry_delay=0,
+            )
+            importer.download("https://video.example/1", Path(tmp))
+            self.assertEqual(len(attempts), 2)
+
+
+class ImportManagerTests(unittest.TestCase):
+    def test_runs_job_and_records_completed_track(self):
+        class Importer:
+            def download(self, url, music_dir):
+                return {"filename": "Tema.mp3", "title": "Tema", "bytes": 8}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = ImportManager(Importer(), Path(tmp))
+            queued = manager.submit("https://example.com/video")
+            job = queued
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                job = manager.get(queued["id"])
+                if job and job["status"] == "done":
+                    break
+                time.sleep(0.01)
+            self.assertIsNotNone(job)
+            self.assertEqual(job["status"], "done")
+            self.assertEqual(job["track"]["title"], "Tema")
+            self.assertNotIn("url", job)
+
+
 class StaticAssetTests(unittest.TestCase):
     def test_hidden_player_has_an_explicit_display_rule(self):
         css = Path("app/static/styles.css").read_text()
         self.assertIn(".player[hidden] { display: none; }", css)
+
+    def test_add_tab_contains_protected_url_form(self):
+        html = Path("app/static/index.html").read_text()
+        script = Path("app/static/app.js").read_text()
+        self.assertIn('data-view="add"', html)
+        self.assertIn('id="import-form"', html)
+        self.assertIn('type="password"', html)
+        self.assertIn("/api/import", script)
 
 
 class HttpServerTests(unittest.TestCase):
@@ -48,7 +257,15 @@ class HttpServerTests(unittest.TestCase):
         self.music.mkdir()
         self.static.mkdir()
         (self.static / "index.html").write_text("<h1>El Más Arrecho</h1>")
-        self.server = make_server("127.0.0.1", 0, self.music, self.static)
+        self.import_manager = FakeImportManager()
+        self.server = make_server(
+            "127.0.0.1",
+            0,
+            self.music,
+            self.static,
+            import_password="secret",
+            import_manager=self.import_manager,
+        )
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.base = f"http://127.0.0.1:{self.server.server_port}"
@@ -70,6 +287,41 @@ class HttpServerTests(unittest.TestCase):
         self.assertEqual(payload["count"], 1)
         self.assertEqual(payload["tracks"][0]["title"], "Mi canción")
         self.assertEqual(payload["tracks"][0]["url"], "/media/Mi%20canci%C3%B3n.mp3")
+
+    def test_import_endpoint_requires_password(self):
+        request = Request(
+            f"{self.base}/api/import",
+            data=json.dumps({"url": "https://example.com/video"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(HTTPError) as caught:
+            urlopen(request)
+        self.assertEqual(caught.exception.code, 401)
+
+    def test_import_endpoint_queues_valid_url(self):
+        request = Request(
+            f"{self.base}/api/import",
+            data=json.dumps({"url": "https://example.com/video"}).encode(),
+            headers={"Content-Type": "application/json", "X-Import-Password": "secret"},
+            method="POST",
+        )
+        with urlopen(request) as response:
+            payload = json.load(response)
+        self.assertEqual(response.status, 202)
+        self.assertEqual(payload, {"id": "job-1", "status": "queued"})
+        self.assertEqual(self.import_manager.urls, ["https://example.com/video"])
+
+    def test_import_status_requires_password_and_returns_job(self):
+        request = Request(
+            f"{self.base}/api/import/job-1",
+            headers={"X-Import-Password": "secret"},
+        )
+        with urlopen(request) as response:
+            payload = json.load(response)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(payload["status"], "done")
+        self.assertEqual(payload["track"]["title"], "Tema")
 
     def test_media_endpoint_supports_audio_byte_ranges(self):
         (self.music / "tema.mp3").write_bytes(b"0123456789")

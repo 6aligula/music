@@ -11,7 +11,9 @@ python3 run.py
 
 ## Añadir canciones
 
-Copia archivos MP3 en el directorio `music/`. La biblioteca los detecta automáticamente sin reconstruir ni reiniciar el contenedor.
+Desde la pestaña **Añadir música**, introduce una URL HTTPS y la contraseña configurada en `IMPORT_PASSWORD`. La importación se procesa en segundo plano y el MP3 aparece automáticamente en la biblioteca.
+
+También puedes copiar archivos MP3 directamente al directorio `music/`; la biblioteca los detecta sin reconstruir ni reiniciar el contenedor.
 
 ## Despliegue
 

@@ -1,6 +1,8 @@
 FROM python:3.12-alpine
 
-RUN addgroup -S app && adduser -S -G app app
+RUN apk add --no-cache curl \
+    && addgroup -S app \
+    && adduser -S -G app app
 WORKDIR /app
 COPY app /app/app
 COPY run.py /app/run.py

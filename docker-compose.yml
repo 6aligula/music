@@ -5,8 +5,10 @@ services:
     restart: unless-stopped
     expose:
       - "8080"
+    env_file:
+      - .env
     volumes:
-      - ./music:/music:ro
+      - ./music:/music
     networks:
       - elmasarrecho-net
     security_opt:

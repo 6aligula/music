@@ -2,7 +2,13 @@
 import os
 from pathlib import Path
 
-from app.server import make_server
+from app.server import (
+    CobaltImporter,
+    ImportManager,
+    download_with_curl,
+    make_server,
+    request_cobalt_with_curl,
+)
 
 
 if __name__ == "__main__":
@@ -11,6 +17,28 @@ if __name__ == "__main__":
     music_dir = Path(os.getenv("MUSIC_DIR", "/music"))
     static_dir = Path(os.getenv("STATIC_DIR", "/app/app/static"))
     music_dir.mkdir(parents=True, exist_ok=True)
-    server = make_server(host, port, music_dir, static_dir)
+    import_password = os.getenv("IMPORT_PASSWORD", "")
+    cobalt_endpoints = os.getenv(
+        "COBALT_ENDPOINTS",
+        os.getenv("COBALT_ENDPOINT", "https://dog.kittycat.boo/"),
+    ).split(",")
+    import_manager = ImportManager(
+        CobaltImporter(
+            cobalt_endpoints,
+            api_requester=request_cobalt_with_curl,
+            stream_downloader=download_with_curl,
+            attempts=5,
+            retry_delay=2,
+        ),
+        music_dir,
+    )
+    server = make_server(
+        host,
+        port,
+        music_dir,
+        static_dir,
+        import_password=import_password,
+        import_manager=import_manager,
+    )
     print(f"El Más Arrecho escuchando en {host}:{port}", flush=True)
     server.serve_forever()
