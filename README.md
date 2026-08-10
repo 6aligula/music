@@ -1,0 +1,23 @@
+# El Más Arrecho
+
+Servidor web privado de una colección MP3, con reproductor responsive y streaming por rangos HTTP.
+
+## Desarrollo y pruebas
+
+```bash
+python3 -m unittest discover -v
+python3 run.py
+```
+
+## Añadir canciones
+
+Copia archivos MP3 en el directorio `music/`. La biblioteca los detecta automáticamente sin reconstruir ni reiniciar el contenedor.
+
+## Despliegue
+
+```bash
+docker compose config --quiet
+docker compose up -d --build
+```
+
+El contenedor no publica puertos del host. Caddy lo alcanza por la red Docker `elmasarrecho-net` y es el único punto de entrada público.

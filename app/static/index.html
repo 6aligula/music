@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#551b14">
+  <meta name="robots" content="noindex,nofollow">
+  <title>El Más Arrecho — música sin rodeos</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="grain" aria-hidden="true"></div>
+  <header class="masthead">
+    <a class="brand" href="/" aria-label="El Más Arrecho, inicio">
+      <span>EL MÁS</span><strong>ARRECHO</strong>
+    </a>
+    <p class="signal"><i></i> señal en directo</p>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="hero-copy">
+        <p class="eyebrow">Archivo personal · selección sin algoritmo</p>
+        <h1>Sube el volumen.<br><em>Lo demás sobra.</em></h1>
+        <p class="intro">Una colección hecha a mano, tema a tema. Sin anuncios, sin recomendaciones, sin ruido entre canciones.</p>
+      </div>
+      <div class="deck" aria-hidden="true">
+        <div class="record" id="record"><span></span></div>
+        <div class="needle"></div>
+        <div class="deck-label">EMA<br><small>33⅓</small></div>
+      </div>
+    </section>
+
+    <section class="library" aria-labelledby="library-title">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">La colección</p>
+          <h2 id="library-title">Temas guardados</h2>
+        </div>
+        <p class="counter"><strong id="count">—</strong> pistas</p>
+      </div>
+      <div id="empty" class="empty" hidden>
+        <span>La aguja está lista.</span>
+        <p>La primera canción está en camino.</p>
+      </div>
+      <ol id="tracks" class="tracks" aria-live="polite"></ol>
+    </section>
+  </main>
+
+  <footer class="player" id="player" hidden>
+    <button id="toggle" class="play" type="button" aria-label="Reproducir">▶</button>
+    <div class="now">
+      <span>Ahora suena</span>
+      <strong id="now-title">—</strong>
+    </div>
+    <span id="current">0:00</span>
+    <input id="progress" type="range" min="0" max="100" value="0" aria-label="Progreso de reproducción">
+    <span id="duration">0:00</span>
+    <label class="volume">VOL <input id="volume" type="range" min="0" max="1" step="0.05" value="0.85" aria-label="Volumen"></label>
+    <audio id="audio" preload="metadata"></audio>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>
