@@ -1,6 +1,7 @@
 import hmac
 import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -11,7 +12,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 from urllib.request import Request, urlopen
 
 
@@ -72,6 +73,169 @@ def scan_tracks(music_dir: Path) -> list[dict]:
                 }
             )
     return sorted(tracks, key=lambda track: track["title"].casefold())
+
+
+class SlidingWindowRateLimiter:
+    def __init__(
+        self,
+        limit: int = 30,
+        window_seconds: int = 60,
+        max_keys: int = 1024,
+        clock=time.monotonic,
+    ):
+        self.limit = limit
+        self.window_seconds = window_seconds
+        self.max_keys = max_keys
+        self.clock = clock
+        self.hits = {}
+        self.lock = threading.Lock()
+
+    def allow(self, key: str) -> bool:
+        now = self.clock()
+        cutoff = now - self.window_seconds
+        with self.lock:
+            for existing_key in list(self.hits):
+                recent = [timestamp for timestamp in self.hits[existing_key] if timestamp > cutoff]
+                if recent:
+                    self.hits[existing_key] = recent
+                else:
+                    self.hits.pop(existing_key, None)
+            if key not in self.hits and len(self.hits) >= self.max_keys:
+                return False
+            recent = self.hits.get(key, [])
+            if len(recent) >= self.limit:
+                return False
+            recent.append(now)
+            self.hits[key] = recent
+            return True
+
+
+class YouTubeSearcher:
+    def __init__(
+        self,
+        runner=subprocess.run,
+        limit: int = 8,
+        timeout: int = 35,
+        semaphore=None,
+        cache_ttl: int = 300,
+        clock=time.monotonic,
+    ):
+        self.runner = runner
+        self.limit = limit
+        self.timeout = timeout
+        self.semaphore = semaphore or threading.BoundedSemaphore(2)
+        self.cache_ttl = cache_ttl
+        self.clock = clock
+        self.cache = {}
+        self.cache_lock = threading.Lock()
+
+    def _cached(self, key: str):
+        with self.cache_lock:
+            cached = self.cache.get(key)
+            if cached and self.clock() - cached[0] <= self.cache_ttl:
+                return [dict(video) for video in cached[1]]
+        return None
+
+    def search(self, query: str) -> list[dict]:
+        query = query.strip()
+        if not query or len(query) > 120:
+            raise ValueError("Escribe una búsqueda de hasta 120 caracteres")
+        cache_key = query.casefold()
+        cached = self._cached(cache_key)
+        if cached is not None:
+            return cached
+        if not self.semaphore.acquire(blocking=False):
+            raise ValueError("El buscador está ocupado. Inténtalo de nuevo en unos segundos")
+        try:
+            cached = self._cached(cache_key)
+            if cached is not None:
+                return cached
+            command = [
+                "yt-dlp",
+                "--flat-playlist",
+                "--dump-single-json",
+                "--no-warnings",
+                "--playlist-end",
+                str(self.limit),
+                f"ytsearch{self.limit}:{query}",
+            ]
+            try:
+                result = self.runner(command, capture_output=True, text=True, timeout=self.timeout)
+            except subprocess.TimeoutExpired as error:
+                raise ValueError("La búsqueda tardó demasiado. Inténtalo otra vez") from error
+            except OSError as error:
+                raise ValueError("El buscador de YouTube no está disponible") from error
+            if result.returncode != 0:
+                raise ValueError("No se pudo buscar en YouTube")
+            try:
+                payload = json.loads(result.stdout)
+                if not isinstance(payload, dict):
+                    raise ValueError("invalid payload")
+                entries = payload.get("entries", [])
+                if not isinstance(entries, list):
+                    entries = []
+            except (json.JSONDecodeError, ValueError) as error:
+                raise ValueError("YouTube devolvió una respuesta inválida") from error
+
+            videos = []
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                raw_id = entry.get("id")
+                raw_title = entry.get("title")
+                if not isinstance(raw_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", raw_id):
+                    continue
+                if not isinstance(raw_title, str) or not raw_title.strip():
+                    continue
+                video_id = raw_id
+                title = raw_title.strip()
+                raw_thumbnails = entry.get("thumbnails")
+                if not isinstance(raw_thumbnails, list):
+                    raw_thumbnails = []
+                thumbnails = [
+                    item for item in raw_thumbnails
+                    if isinstance(item, dict)
+                    and isinstance(item.get("url"), str)
+                    and item["url"].startswith("https://")
+                ]
+                def thumbnail_width(item: dict) -> float:
+                    width = item.get("width")
+                    return float(width) if isinstance(width, (int, float)) and not isinstance(width, bool) else 0.0
+
+                thumbnail = max(thumbnails, key=thumbnail_width)["url"] if thumbnails else ""
+                raw_channel = entry.get("channel") or entry.get("uploader")
+                channel = (
+                    raw_channel.strip()
+                    if isinstance(raw_channel, str) and raw_channel.strip()
+                    else "YouTube"
+                )
+                raw_duration = entry.get("duration")
+                duration = (
+                    int(raw_duration)
+                    if isinstance(raw_duration, (int, float))
+                    and not isinstance(raw_duration, bool)
+                    and math.isfinite(raw_duration)
+                    and raw_duration >= 0
+                    else None
+                )
+                videos.append({
+                    "id": video_id,
+                    "title": title,
+                    "channel": channel,
+                    "duration": duration,
+                    "thumbnail": thumbnail,
+                    "url": f"https://www.youtube.com/watch?v={video_id}",
+                })
+            with self.cache_lock:
+                expired = [key for key, value in self.cache.items() if self.clock() - value[0] > self.cache_ttl]
+                for key in expired:
+                    self.cache.pop(key, None)
+                if len(self.cache) >= 64:
+                    self.cache.pop(next(iter(self.cache)))
+                self.cache[cache_key] = (self.clock(), videos)
+            return [dict(video) for video in videos]
+        finally:
+            self.semaphore.release()
 
 
 def request_cobalt_with_curl(endpoint: str, payload: dict) -> dict:
@@ -275,11 +439,15 @@ class MusicHandler(SimpleHTTPRequestHandler):
         static_dir: Path,
         import_password: str = "",
         import_manager=None,
+        searcher=None,
+        search_limiter=None,
         **kwargs,
     ):
         self.music_dir = music_dir
         self.import_password = import_password
         self.import_manager = import_manager
+        self.searcher = searcher
+        self.search_limiter = search_limiter
         super().__init__(*args, directory=str(static_dir), **kwargs)
 
     def send_json(self, status: int, payload: dict):
@@ -348,7 +516,8 @@ class MusicHandler(SimpleHTTPRequestHandler):
         self.send_json(202, job)
 
     def do_GET(self):
-        path = urlsplit(self.path).path
+        parsed_path = urlsplit(self.path)
+        path = parsed_path.path
         if path.startswith("/api/import/"):
             if not self.is_import_authorized():
                 self.send_json(401, {"error": "Contraseña incorrecta"})
@@ -365,6 +534,23 @@ class MusicHandler(SimpleHTTPRequestHandler):
             return
         if path.startswith("/media/"):
             self.serve_media(unquote(path.removeprefix("/media/")))
+            return
+        if path == "/api/search":
+            if self.searcher is None:
+                self.send_json(503, {"error": "Buscador no configurado"})
+                return
+            try:
+                query = parse_qs(parsed_path.query).get("q", [""])[0].strip()
+                if not query or len(query) > 120:
+                    raise ValueError("Escribe una búsqueda de hasta 120 caracteres")
+                if self.search_limiter is not None and not self.search_limiter.allow(self.client_address[0]):
+                    self.send_json(429, {"error": "Demasiadas búsquedas. Espera un minuto"})
+                    return
+                results = self.searcher.search(query)
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
+                return
+            self.send_json(200, {"count": len(results), "results": results})
             return
         if path == "/health":
             payload = {"status": "ok"}
@@ -389,12 +575,18 @@ def make_server(
     static_dir: Path,
     import_password: str = "",
     import_manager=None,
+    searcher=None,
+    search_limiter=None,
 ) -> ThreadingHTTPServer:
+    if searcher is not None and search_limiter is None:
+        search_limiter = SlidingWindowRateLimiter()
     handler = partial(
         MusicHandler,
         music_dir=music_dir,
         static_dir=static_dir,
         import_password=import_password,
         import_manager=import_manager,
+        searcher=searcher,
+        search_limiter=search_limiter,
     )
     return ThreadingHTTPServer((host, port), handler)

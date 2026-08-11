@@ -5,6 +5,7 @@ from pathlib import Path
 from app.server import (
     CobaltImporter,
     ImportManager,
+    YouTubeSearcher,
     download_with_curl,
     make_server,
     request_cobalt_with_curl,
@@ -39,6 +40,7 @@ if __name__ == "__main__":
         static_dir,
         import_password=import_password,
         import_manager=import_manager,
+        searcher=YouTubeSearcher(),
     )
     print(f"El Más Arrecho escuchando en {host}:{port}", flush=True)
     server.serve_forever()

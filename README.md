@@ -9,11 +9,11 @@ python3 -m unittest discover -v
 python3 run.py
 ```
 
-## Añadir canciones
+## Buscar y guardar canciones
 
-Desde la pestaña **Añadir música**, introduce una URL HTTPS y la contraseña configurada en `IMPORT_PASSWORD`. La importación se procesa en segundo plano y el MP3 aparece automáticamente en la biblioteca.
+Desde la pestaña **Buscar música**, escribe una canción, artista o género. La aplicación consulta YouTube mediante `yt-dlp`, permite escuchar el resultado en un reproductor incrustado y guarda el tema elegido en MP3 usando Cobalt y la contraseña configurada en `IMPORT_PASSWORD`.
 
-También puedes copiar archivos MP3 directamente al directorio `music/`; la biblioteca los detecta sin reconstruir ni reiniciar el contenedor.
+La búsqueda devuelve hasta ocho resultados. Los archivos guardados aparecen automáticamente en la biblioteca sin reconstruir ni reiniciar el contenedor. También puedes copiar archivos MP3 directamente al directorio `music/`.
 
 ## Instalar como PWA en iPhone
 

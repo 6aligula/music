@@ -1,6 +1,6 @@
 FROM python:3.12-alpine
 
-RUN apk add --no-cache curl \
+RUN apk add --no-cache curl yt-dlp \
     && addgroup -S app \
     && adduser -S -G app app
 WORKDIR /app

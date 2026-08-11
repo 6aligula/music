@@ -1,4 +1,4 @@
-const CACHE_NAME = 'el-mas-arrecho-shell-v1';
+const CACHE_NAME = 'el-mas-arrecho-shell-v2';
 const APP_SHELL = [
   '/',
   '/styles.css',

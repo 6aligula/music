@@ -6,9 +6,13 @@ const next = document.querySelector('#next');
 const progress = document.querySelector('#progress');
 const volume = document.querySelector('#volume');
 const record = document.querySelector('#record');
-const importForm = document.querySelector('#import-form');
-const importStatus = document.querySelector('#import-status');
-const importSubmit = document.querySelector('#import-submit');
+const searchForm = document.querySelector('#search-form');
+const searchSubmit = document.querySelector('#search-submit');
+const searchStatus = document.querySelector('#search-status');
+const searchResults = document.querySelector('#search-results');
+const searchEmpty = document.querySelector('#search-empty');
+const preview = document.querySelector('#preview');
+const previewFrame = document.querySelector('#preview-frame');
 let activeButton = null;
 let tracks = [];
 let trackButtons = [];
@@ -19,6 +23,7 @@ const formatTime = seconds => Number.isFinite(seconds)
   : '0:00';
 
 function switchView(name) {
+  if (name !== 'search') stopPreview();
   document.querySelectorAll('.view').forEach(view => { view.hidden = view.id !== `${name}-view`; });
   document.querySelectorAll('.tab').forEach(tab => {
     const active = tab.dataset.view === name;
@@ -122,11 +127,10 @@ async function loadTracks() {
   }
 }
 
-function showImportStatus(kind, title, detail) {
-  importStatus.hidden = false;
-  importStatus.dataset.kind = kind;
-  document.querySelector('#status-title').textContent = title;
-  document.querySelector('#status-detail').textContent = detail;
+function showSearchStatus(kind, message) {
+  searchStatus.hidden = false;
+  searchStatus.dataset.kind = kind;
+  searchStatus.textContent = message;
 }
 
 async function requestJson(url, options) {
@@ -139,7 +143,7 @@ async function requestJson(url, options) {
 
 const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
-async function followImport(jobId, password) {
+async function followImport(jobId, password, button) {
   for (let attempt = 0; attempt < 240; attempt += 1) {
     await wait(1500);
     const job = await requestJson(`/api/import/${encodeURIComponent(jobId)}`, {
@@ -147,17 +151,38 @@ async function followImport(jobId, password) {
     });
     if (job.status === 'done') return job;
     if (job.status === 'error') throw new Error(job.error || 'No se pudo importar la canción');
-    showImportStatus('working', 'Descargando el audio…', 'Puedes dejar esta pestaña abierta; aparecerá sola al terminar.');
+    button.textContent = 'Descargando…';
   }
   throw new Error('La descarga tardó demasiado. Inténtalo otra vez.');
 }
 
-importForm.addEventListener('submit', async event => {
-  event.preventDefault();
-  const sourceUrl = document.querySelector('#source-url').value.trim();
-  const password = document.querySelector('#import-password').value;
-  importSubmit.disabled = true;
-  showImportStatus('working', 'Preparando el enlace…', 'Estamos localizando la mejor pista de audio.');
+function stopPreview() {
+  if (previewFrame.src) previewFrame.src = '';
+  preview.hidden = true;
+}
+
+function previewResult(result, row) {
+  audio.pause();
+  document.querySelectorAll('.search-result.active').forEach(item => item.classList.remove('active'));
+  row.classList.add('active');
+  document.querySelector('#preview-title').textContent = result.title;
+  document.querySelector('#preview-channel').textContent = result.channel;
+  previewFrame.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(result.id)}?autoplay=1&playsinline=1`;
+  preview.hidden = false;
+  preview.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+async function downloadResult(result, button) {
+  const password = document.querySelector('#search-password').value;
+  if (!password) {
+    showSearchStatus('error', 'Escribe la contraseña para guardar la canción.');
+    document.querySelector('#search-password').focus();
+    return;
+  }
+  sessionStorage.setItem('ema-import-password', password);
+  button.disabled = true;
+  button.textContent = 'Preparando…';
+  showSearchStatus('working', `Guardando “${result.title}” en MP3…`);
   try {
     const job = await requestJson('/api/import', {
       method: 'POST',
@@ -165,23 +190,76 @@ importForm.addEventListener('submit', async event => {
         'Content-Type': 'application/json',
         'X-Import-Password': password,
       },
-      body: JSON.stringify({ url: sourceUrl }),
+      body: JSON.stringify({ url: result.url }),
     });
-    sessionStorage.setItem('ema-import-password', password);
-    const finished = await followImport(job.id, password);
-    showImportStatus('done', 'Añadida a la colección', finished.track.title);
-    document.querySelector('#source-url').value = '';
+    const finished = await followImport(job.id, password, button);
+    showSearchStatus('done', `Guardada: ${finished.track.title}`);
+    button.textContent = 'Guardada ✓';
     await loadTracks();
-    setTimeout(() => switchView('library'), 1800);
   } catch (error) {
-    showImportStatus('error', 'No se pudo añadir', error.message);
+    showSearchStatus('error', error.message);
+    button.textContent = 'Guardar MP3';
+    button.disabled = false;
+  }
+}
+
+function renderSearchResults(results) {
+  searchResults.replaceChildren();
+  document.querySelector('#result-count').textContent = results.length;
+  searchEmpty.hidden = results.length !== 0;
+  searchEmpty.textContent = results.length ? '' : 'No encontramos nada. Prueba con artista y título.';
+  results.forEach(result => {
+    const row = document.createElement('li');
+    row.className = 'search-result';
+    const image = document.createElement('img');
+    image.src = result.thumbnail;
+    image.alt = '';
+    image.loading = 'lazy';
+    const copy = document.createElement('div');
+    copy.className = 'result-copy';
+    const title = document.createElement('strong');
+    title.textContent = result.title;
+    const meta = document.createElement('span');
+    meta.textContent = `${result.channel} · ${formatTime(result.duration)}`;
+    copy.append(title, meta);
+    const actions = document.createElement('div');
+    actions.className = 'result-actions';
+    const listen = document.createElement('button');
+    listen.type = 'button';
+    listen.className = 'listen-result';
+    listen.textContent = '▶ Escuchar';
+    listen.addEventListener('click', () => previewResult(result, row));
+    const download = document.createElement('button');
+    download.type = 'button';
+    download.className = 'download-result';
+    download.textContent = 'Guardar MP3';
+    download.addEventListener('click', () => downloadResult(result, download));
+    actions.append(listen, download);
+    row.append(image, copy, actions);
+    searchResults.append(row);
+  });
+}
+
+searchForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const query = document.querySelector('#search-query').value.trim();
+  searchSubmit.disabled = true;
+  showSearchStatus('working', `Buscando “${query}”…`);
+  stopPreview();
+  try {
+    const payload = await requestJson(`/api/search?q=${encodeURIComponent(query)}`);
+    renderSearchResults(payload.results);
+    searchStatus.hidden = true;
+  } catch (error) {
+    renderSearchResults([]);
+    showSearchStatus('error', error.message);
   } finally {
-    importSubmit.disabled = false;
+    searchSubmit.disabled = false;
   }
 });
 
 const savedPassword = sessionStorage.getItem('ema-import-password');
-if (savedPassword) document.querySelector('#import-password').value = savedPassword;
+if (savedPassword) document.querySelector('#search-password').value = savedPassword;
 
 if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('previoustrack', () => playRelative(-1));

@@ -15,7 +15,9 @@ from app.server import (
     parse_byte_range,
     safe_mp3_filename,
     scan_tracks,
+    SlidingWindowRateLimiter,
     validate_source_url,
+    YouTubeSearcher,
 )
 
 
@@ -29,6 +31,179 @@ class FakeImportManager:
 
     def get(self, job_id):
         return {"id": job_id, "status": "done", "track": {"title": "Tema"}}
+
+
+class FakeSearcher:
+    def __init__(self):
+        self.queries = []
+
+    def search(self, query):
+        self.queries.append(query)
+        return [{
+            "id": "abc123",
+            "title": "Artista - Tema",
+            "channel": "Artista",
+            "duration": 185,
+            "thumbnail": "https://i.ytimg.com/vi/abc123/hqdefault.jpg",
+            "url": "https://www.youtube.com/watch?v=abc123",
+        }]
+
+
+class FakeRateLimiter:
+    def __init__(self, allowed=True):
+        self.allowed = allowed
+
+    def allow(self, key):
+        return self.allowed
+
+
+class YouTubeSearcherTests(unittest.TestCase):
+    def test_returns_normalized_video_results(self):
+        payload = {
+            "entries": [{
+                "id": "abc123",
+                "title": "Artista - Tema",
+                "channel": "Canal oficial",
+                "duration": 185,
+                "thumbnails": [{"url": "https://img.example/small.jpg", "width": 120},
+                               {"url": "https://img.example/large.jpg", "width": 480}],
+                "webpage_url": "https://www.youtube.com/watch?v=abc123",
+            }]
+        }
+        calls = []
+
+        def runner(command, **kwargs):
+            calls.append(command)
+            return type("Result", (), {"returncode": 0, "stdout": json.dumps(payload), "stderr": ""})()
+
+        results = YouTubeSearcher(runner=runner).search("Rels B")
+
+        self.assertEqual(results, [{
+            "id": "abc123",
+            "title": "Artista - Tema",
+            "channel": "Canal oficial",
+            "duration": 185,
+            "thumbnail": "https://img.example/large.jpg",
+            "url": "https://www.youtube.com/watch?v=abc123",
+        }])
+        self.assertIn("ytsearch8:Rels B", calls[0])
+
+    def test_rejects_empty_or_excessively_long_queries(self):
+        searcher = YouTubeSearcher(runner=lambda *args, **kwargs: None)
+        for query in ("", "   ", "x" * 121):
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                searcher.search(query)
+
+    def test_accepts_results_without_thumbnail_lists(self):
+        payload = {"entries": [{"id": "abc123", "title": "Tema", "thumbnails": None}]}
+
+        def runner(*args, **kwargs):
+            return type("Result", (), {"returncode": 0, "stdout": json.dumps(payload), "stderr": ""})()
+
+        result = YouTubeSearcher(runner=runner).search("Tema")
+        self.assertEqual(result[0]["thumbnail"], "")
+
+    def test_filters_and_normalizes_malformed_result_fields(self):
+        payload = {"entries": [
+            {"id": None, "title": None},
+            {
+                "id": "abc123",
+                "title": "Tema",
+                "duration": {"bad": True},
+                "webpage_url": 123,
+                "thumbnails": [
+                    {"url": "https://img.example/one.jpg", "width": "wide"},
+                    {"url": "https://img.example/two.jpg", "width": 320},
+                ],
+            },
+        ]}
+
+        def runner(*args, **kwargs):
+            return type("Result", (), {"returncode": 0, "stdout": json.dumps(payload), "stderr": ""})()
+
+        result = YouTubeSearcher(runner=runner).search("Tema")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["duration"], None)
+        self.assertEqual(result[0]["thumbnail"], "https://img.example/two.jpg")
+        self.assertEqual(result[0]["url"], "https://www.youtube.com/watch?v=abc123")
+
+    def test_handles_non_list_entries_thumbnails_and_infinite_duration(self):
+        payloads = [
+            {"entries": 7},
+            {"entries": [{
+                "id": "abc123",
+                "title": "Tema",
+                "duration": float("inf"),
+                "thumbnails": 7,
+            }]},
+        ]
+
+        def runner(*args, **kwargs):
+            payload = payloads.pop(0)
+            return type("Result", (), {"returncode": 0, "stdout": json.dumps(payload), "stderr": ""})()
+
+        searcher = YouTubeSearcher(runner=runner)
+        self.assertEqual(searcher.search("Primera"), [])
+        result = searcher.search("Segunda")
+        self.assertEqual(result[0]["thumbnail"], "")
+        self.assertEqual(result[0]["duration"], None)
+
+    def test_reuses_recent_search_results(self):
+        calls = []
+        payload = {"entries": [{"id": "abc123", "title": "Tema"}]}
+
+        def runner(*args, **kwargs):
+            calls.append(1)
+            return type("Result", (), {"returncode": 0, "stdout": json.dumps(payload), "stderr": ""})()
+
+        searcher = YouTubeSearcher(runner=runner)
+        searcher.search("Tema")
+        searcher.search(" tema ")
+        self.assertEqual(len(calls), 1)
+
+    def test_rejects_search_when_worker_queue_is_full(self):
+        class BusySemaphore:
+            def acquire(self, blocking):
+                self.blocking = blocking
+                return False
+
+        semaphore = BusySemaphore()
+        searcher = YouTubeSearcher(runner=lambda *args, **kwargs: None, semaphore=semaphore)
+        with self.assertRaisesRegex(ValueError, "ocupado"):
+            searcher.search("Tema")
+        self.assertFalse(semaphore.blocking)
+
+    def test_hides_downloader_error_details(self):
+        def runner(*args, **kwargs):
+            return type("Result", (), {"returncode": 1, "stdout": "", "stderr": "secret command details"})()
+
+        with self.assertRaisesRegex(ValueError, "No se pudo buscar en YouTube") as caught:
+            YouTubeSearcher(runner=runner).search("Tema")
+        self.assertNotIn("secret", str(caught.exception))
+
+
+class SearchRateLimiterTests(unittest.TestCase):
+    def test_limits_requests_inside_the_window(self):
+        limiter = SlidingWindowRateLimiter(limit=2, window_seconds=60, clock=lambda: 100)
+        self.assertTrue(limiter.allow("client"))
+        self.assertTrue(limiter.allow("client"))
+        self.assertFalse(limiter.allow("client"))
+
+    def test_prunes_expired_clients_and_caps_distinct_keys(self):
+        now = [0]
+        limiter = SlidingWindowRateLimiter(
+            limit=2,
+            window_seconds=60,
+            max_keys=2,
+            clock=lambda: now[0],
+        )
+        self.assertTrue(limiter.allow("one"))
+        self.assertTrue(limiter.allow("two"))
+        self.assertFalse(limiter.allow("three"))
+        now[0] = 61
+        self.assertTrue(limiter.allow("three"))
+        self.assertNotIn("one", limiter.hits)
+        self.assertNotIn("two", limiter.hits)
 
 
 class ScanTracksTests(unittest.TestCase):
@@ -277,13 +452,21 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn("setActionHandler('seekbackward'", script)
         self.assertIn("setActionHandler('seekforward'", script)
 
-    def test_add_tab_contains_protected_url_form(self):
+    def test_search_tab_supports_youtube_preview_and_download(self):
         html = Path("app/static/index.html").read_text()
         script = Path("app/static/app.js").read_text()
-        self.assertIn('data-view="add"', html)
-        self.assertIn('id="import-form"', html)
-        self.assertIn('type="password"', html)
-        self.assertIn("/api/import", script)
+        self.assertIn('id="search-form"', html)
+        self.assertIn('id="search-results"', html)
+        self.assertIn('id="preview-frame"', html)
+        self.assertIn('id="search-password"', html)
+        self.assertIn("/api/search?q=", script)
+        self.assertIn("https://www.youtube-nocookie.com/embed/", script)
+        self.assertIn("downloadResult", script)
+
+    def test_runtime_configures_the_youtube_searcher(self):
+        runtime = Path("run.py").read_text()
+        self.assertIn("YouTubeSearcher", runtime)
+        self.assertIn("searcher=", runtime)
 
 
 class HttpServerTests(unittest.TestCase):
@@ -296,6 +479,8 @@ class HttpServerTests(unittest.TestCase):
         self.static.mkdir()
         (self.static / "index.html").write_text("<h1>El Más Arrecho</h1>")
         self.import_manager = FakeImportManager()
+        self.searcher = FakeSearcher()
+        self.search_limiter = FakeRateLimiter()
         self.server = make_server(
             "127.0.0.1",
             0,
@@ -303,6 +488,8 @@ class HttpServerTests(unittest.TestCase):
             self.static,
             import_password="secret",
             import_manager=self.import_manager,
+            searcher=self.searcher,
+            search_limiter=self.search_limiter,
         )
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -325,6 +512,25 @@ class HttpServerTests(unittest.TestCase):
         self.assertEqual(payload["count"], 1)
         self.assertEqual(payload["tracks"][0]["title"], "Mi canción")
         self.assertEqual(payload["tracks"][0]["url"], "/media/Mi%20canci%C3%B3n.mp3")
+
+    def test_search_endpoint_returns_youtube_results(self):
+        with urlopen(f"{self.base}/api/search?q=Rels%20B") as response:
+            payload = json.load(response)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(payload["count"], 1)
+        self.assertEqual(payload["results"][0]["id"], "abc123")
+        self.assertEqual(self.searcher.queries, ["Rels B"])
+
+    def test_search_endpoint_rejects_missing_query(self):
+        with self.assertRaises(HTTPError) as caught:
+            urlopen(f"{self.base}/api/search")
+        self.assertEqual(caught.exception.code, 400)
+
+    def test_search_endpoint_rate_limits_excess_requests(self):
+        self.search_limiter.allowed = False
+        with self.assertRaises(HTTPError) as caught:
+            urlopen(f"{self.base}/api/search?q=Rels%20B")
+        self.assertEqual(caught.exception.code, 429)
 
     def test_import_endpoint_requires_password(self):
         request = Request(

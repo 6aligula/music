@@ -24,7 +24,7 @@
 
   <nav class="tabs" aria-label="Secciones">
     <button class="tab active" type="button" data-view="library" aria-selected="true">Escuchar</button>
-    <button class="tab" type="button" data-view="add" aria-selected="false">Añadir música</button>
+    <button class="tab" type="button" data-view="search" aria-selected="false">Buscar música</button>
   </nav>
 
   <main>
@@ -58,29 +58,47 @@
       </section>
     </div>
 
-    <section id="add-view" class="view add-view" hidden aria-labelledby="add-title">
-      <div class="add-copy">
-        <p class="eyebrow">Entrada directa al archivo</p>
-        <h1 id="add-title">Pega.<br><em>Guarda.</em><br>Escucha.</h1>
-        <p class="intro">Añade el enlace de una canción. La descargamos en MP3 y aparecerá sola en tu colección.</p>
-      </div>
-      <div class="import-panel">
-        <p class="panel-number" aria-hidden="true">+1</p>
-        <form id="import-form">
-          <label for="source-url">URL de la canción</label>
-          <input id="source-url" name="url" type="url" inputmode="url" autocomplete="url" placeholder="https://…" required maxlength="2048">
-          <label for="import-password">Contraseña para añadir</label>
-          <input id="import-password" name="password" type="password" autocomplete="current-password" required>
-          <button id="import-submit" class="import-submit" type="submit">Añadir a la colección</button>
-        </form>
-        <div id="import-status" class="import-status" role="status" aria-live="polite" hidden>
-          <span class="status-mark" aria-hidden="true"></span>
-          <div>
-            <strong id="status-title">Preparando…</strong>
-            <p id="status-detail">Estamos procesando el enlace.</p>
-          </div>
+    <section id="search-view" class="view search-view" hidden aria-labelledby="search-title">
+      <header class="search-head">
+        <div>
+          <p class="eyebrow">Escaparate de YouTube · archivo propio</p>
+          <h1 id="search-title">Busca.<br><em>Prueba.</em><br>Guarda.</h1>
         </div>
-      </div>
+        <form id="search-form" class="search-form">
+          <label for="search-query">Canción, artista o género</label>
+          <div class="search-line">
+            <input id="search-query" name="q" type="search" autocomplete="off" placeholder="Rels B, bachata, 2Pac…" required maxlength="120">
+            <button id="search-submit" type="submit">Buscar</button>
+          </div>
+          <label for="search-password">Contraseña para guardar MP3</label>
+          <input id="search-password" name="password" type="password" autocomplete="current-password" placeholder="Solo se usa al descargar">
+        </form>
+      </header>
+
+      <div id="search-status" class="search-status" role="status" aria-live="polite" hidden></div>
+
+      <section id="preview" class="preview" hidden aria-labelledby="preview-title">
+        <div class="preview-copy">
+          <p class="eyebrow">Escucha antes de guardar</p>
+          <h2 id="preview-title">Vista previa</h2>
+          <p id="preview-channel"></p>
+        </div>
+        <div class="preview-video">
+          <iframe id="preview-frame" title="Vista previa de YouTube" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+        </div>
+      </section>
+
+      <section class="results-section" aria-labelledby="results-title">
+        <div class="section-head results-head">
+          <div>
+            <p class="eyebrow">Resultados</p>
+            <h2 id="results-title">Elige un tema</h2>
+          </div>
+          <p class="counter"><strong id="result-count">0</strong> encontrados</p>
+        </div>
+        <div id="search-empty" class="search-empty">Busca arriba y prueba una canción antes de guardarla.</div>
+        <ol id="search-results" class="search-results" aria-live="polite"></ol>
+      </section>
     </section>
   </main>
 
