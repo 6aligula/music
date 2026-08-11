@@ -110,6 +110,22 @@ class SlidingWindowRateLimiter:
             return True
 
 
+class SearchError(ValueError):
+    status_code = 502
+
+
+class SearchBusyError(SearchError):
+    status_code = 503
+
+
+class SearchTimeoutError(SearchError):
+    status_code = 504
+
+
+class SearchUpstreamError(SearchError):
+    status_code = 502
+
+
 class YouTubeSearcher:
     def __init__(
         self,
@@ -145,7 +161,7 @@ class YouTubeSearcher:
         if cached is not None:
             return cached
         if not self.semaphore.acquire(blocking=False):
-            raise ValueError("El buscador está ocupado. Inténtalo de nuevo en unos segundos")
+            raise SearchBusyError("El buscador está ocupado. Inténtalo de nuevo en unos segundos")
         try:
             cached = self._cached(cache_key)
             if cached is not None:
@@ -162,11 +178,11 @@ class YouTubeSearcher:
             try:
                 result = self.runner(command, capture_output=True, text=True, timeout=self.timeout)
             except subprocess.TimeoutExpired as error:
-                raise ValueError("La búsqueda tardó demasiado. Inténtalo otra vez") from error
+                raise SearchTimeoutError("La búsqueda tardó demasiado. Inténtalo otra vez") from error
             except OSError as error:
-                raise ValueError("El buscador de YouTube no está disponible") from error
+                raise SearchUpstreamError("El buscador de YouTube no está disponible") from error
             if result.returncode != 0:
-                raise ValueError("No se pudo buscar en YouTube")
+                raise SearchUpstreamError("No se pudo buscar en YouTube")
             try:
                 payload = json.loads(result.stdout)
                 if not isinstance(payload, dict):
@@ -175,7 +191,7 @@ class YouTubeSearcher:
                 if not isinstance(entries, list):
                     entries = []
             except (json.JSONDecodeError, ValueError) as error:
-                raise ValueError("YouTube devolvió una respuesta inválida") from error
+                raise SearchUpstreamError("YouTube devolvió una respuesta inválida") from error
 
             videos = []
             for entry in entries:
@@ -547,6 +563,9 @@ class MusicHandler(SimpleHTTPRequestHandler):
                     self.send_json(429, {"error": "Demasiadas búsquedas. Espera un minuto"})
                     return
                 results = self.searcher.search(query)
+            except SearchError as error:
+                self.send_json(error.status_code, {"error": str(error)})
+                return
             except ValueError as error:
                 self.send_json(400, {"error": str(error)})
                 return

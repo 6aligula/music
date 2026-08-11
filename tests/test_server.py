@@ -15,6 +15,9 @@ from app.server import (
     parse_byte_range,
     safe_mp3_filename,
     scan_tracks,
+    SearchBusyError,
+    SearchTimeoutError,
+    SearchUpstreamError,
     SlidingWindowRateLimiter,
     validate_source_url,
     YouTubeSearcher,
@@ -531,6 +534,36 @@ class HttpServerTests(unittest.TestCase):
         with self.assertRaises(HTTPError) as caught:
             urlopen(f"{self.base}/api/search?q=Rels%20B")
         self.assertEqual(caught.exception.code, 429)
+
+    def test_search_endpoint_reports_busy_searcher_as_service_unavailable(self):
+        class BusySearcher:
+            def search(self, query):
+                raise SearchBusyError("El buscador está ocupado")
+
+        self.server.RequestHandlerClass.keywords["searcher"] = BusySearcher()
+        with self.assertRaises(HTTPError) as caught:
+            urlopen(f"{self.base}/api/search?q=Rels%20B")
+        self.assertEqual(caught.exception.code, 503)
+
+    def test_search_endpoint_reports_upstream_failure_as_bad_gateway(self):
+        class BrokenSearcher:
+            def search(self, query):
+                raise SearchUpstreamError("No se pudo buscar en YouTube")
+
+        self.server.RequestHandlerClass.keywords["searcher"] = BrokenSearcher()
+        with self.assertRaises(HTTPError) as caught:
+            urlopen(f"{self.base}/api/search?q=Rels%20B")
+        self.assertEqual(caught.exception.code, 502)
+
+    def test_search_endpoint_reports_timeout_as_gateway_timeout(self):
+        class SlowSearcher:
+            def search(self, query):
+                raise SearchTimeoutError("La búsqueda tardó demasiado")
+
+        self.server.RequestHandlerClass.keywords["searcher"] = SlowSearcher()
+        with self.assertRaises(HTTPError) as caught:
+            urlopen(f"{self.base}/api/search?q=Rels%20B")
+        self.assertEqual(caught.exception.code, 504)
 
     def test_import_endpoint_requires_password(self):
         request = Request(
