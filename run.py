@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 
+from app.database import PostgresStore
 from app.server import (
     CobaltImporter,
     ImportManager,
@@ -18,7 +19,14 @@ if __name__ == "__main__":
     music_dir = Path(os.getenv("MUSIC_DIR", "/music"))
     static_dir = Path(os.getenv("STATIC_DIR", "/app/app/static"))
     music_dir.mkdir(parents=True, exist_ok=True)
-    import_password = os.getenv("IMPORT_PASSWORD", "")
+    database = PostgresStore(
+        host=os.getenv("PGHOST", "db"),
+        port=int(os.getenv("PGPORT", "5432")),
+        dbname=os.getenv("PGDATABASE", "elmasarrecho"),
+        user=os.getenv("PGUSER", "elmasarrecho"),
+        password=os.environ["PGPASSWORD"],
+    )
+    database.migrate()
     cobalt_endpoints = os.getenv(
         "COBALT_ENDPOINTS",
         os.getenv("COBALT_ENDPOINT", "https://dog.kittycat.boo/"),
@@ -32,15 +40,18 @@ if __name__ == "__main__":
             retry_delay=2,
         ),
         music_dir,
+        track_store=database,
     )
     server = make_server(
         host,
         port,
         music_dir,
         static_dir,
-        import_password=import_password,
+        import_password="",
         import_manager=import_manager,
         searcher=YouTubeSearcher(),
+        database=database,
+        cookie_secure=True,
     )
     print(f"El Más Arrecho escuchando en {host}:{port}", flush=True)
     server.serve_forever()

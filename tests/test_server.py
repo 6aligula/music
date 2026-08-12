@@ -1,19 +1,27 @@
 import io
 import json
+import os
 import tempfile
 import threading
 import time
 import unittest
+from threading import Event
+from unittest.mock import patch
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from app.server import (
     CobaltImporter,
+    download_with_curl,
     ImportManager,
+    ImportBusyError,
+    LoginAttemptLimiter,
     make_server,
     parse_byte_range,
+    request_cobalt_with_curl,
     safe_mp3_filename,
+    publish_no_clobber,
     scan_tracks,
     SearchBusyError,
     SearchTimeoutError,
@@ -185,6 +193,29 @@ class YouTubeSearcherTests(unittest.TestCase):
         self.assertNotIn("secret", str(caught.exception))
 
 
+class LoginAttemptLimiterTests(unittest.TestCase):
+    def test_blocks_repeated_failures_and_resets_after_success(self):
+        limiter = LoginAttemptLimiter(max_failures=2, window_seconds=60)
+        self.assertTrue(limiter.allowed("client"))
+        limiter.failed("client")
+        limiter.failed("client")
+        self.assertFalse(limiter.allowed("client"))
+        limiter.succeeded("client")
+        self.assertTrue(limiter.allowed("client"))
+
+    def test_fails_closed_for_unknown_keys_when_capacity_is_full(self):
+        limiter = LoginAttemptLimiter(max_failures=2, window_seconds=60, max_keys=1)
+        limiter.failed("known")
+        self.assertFalse(limiter.allowed("unknown"))
+
+    def test_http_client_key_does_not_trust_forwarded_headers(self):
+        source = Path("app/server.py").read_text()
+        client_key = source.split("def client_key", 1)[1].split("def is_import_authorized", 1)[0]
+        self.assertNotIn("X-Forwarded-For", client_key)
+        login = source.split('if path == "/api/login":', 1)[1].split('if path == "/api/logout":', 1)[0]
+        self.assertIn('self.client_key(str(payload.get("email", "")))', login)
+
+
 class SearchRateLimiterTests(unittest.TestCase):
     def test_limits_requests_inside_the_window(self):
         limiter = SlidingWindowRateLimiter(limit=2, window_seconds=60, clock=lambda: 100)
@@ -240,6 +271,11 @@ class SourceUrlTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 validate_source_url(value)
 
+    def test_rejects_hostname_that_resolves_to_a_private_address(self):
+        private = [(2, 1, 6, "", ("127.0.0.1", 443))]
+        with patch("app.server.socket.getaddrinfo", return_value=private), self.assertRaises(ValueError):
+            validate_source_url("https://attacker.example/audio")
+
 
 class FilenameTests(unittest.TestCase):
     def test_sanitizes_remote_filename_and_forces_mp3(self):
@@ -247,6 +283,131 @@ class FilenameTests(unittest.TestCase):
 
 
 class CobaltImporterTests(unittest.TestCase):
+    def test_importer_requires_an_explicit_api_transport(self):
+        with self.assertRaisesRegex(ValueError, "transporte Cobalt"):
+            CobaltImporter("https://cobalt.example/")
+
+    def test_cobalt_api_curl_disables_proxies_and_non_https_protocols(self):
+        completed = type("Completed", (), {"returncode": 0, "stdout": "{}", "stderr": ""})()
+        public = [(2, 1, 6, "", ("1.1.1.1", 443))]
+        with patch("app.server.socket.getaddrinfo", return_value=public), \
+                patch("app.server.subprocess.run", return_value=completed) as run:
+            request_cobalt_with_curl("https://cobalt.example/", {"url": "https://video.example/"})
+        command = run.call_args.args[0]
+        self.assertIn("--noproxy", command)
+        self.assertIn("--proto", command)
+        self.assertIn("=https", command)
+        with self.assertRaises(ValueError):
+            request_cobalt_with_curl("http://cobalt.example/", {})
+
+    def test_curl_download_is_pinned_to_the_validated_public_ip(self):
+        public = [(2, 1, 6, "", ("1.1.1.1", 443))]
+        commands = []
+
+        def run(command, **kwargs):
+            commands.append(command)
+            Path(command[command.index("--output") + 1]).write_bytes(b"audio")
+            return type("Result", (), {"returncode": 0, "stderr": ""})()
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("app.server.socket.getaddrinfo", return_value=public), \
+             patch("app.server.subprocess.run", side_effect=run):
+            destination = Path(tmp) / "audio.part"
+            self.assertEqual(download_with_curl("https://cdn.example/audio", destination, 100), 5)
+        self.assertIn("--resolve", commands[0])
+        self.assertIn("--noproxy", commands[0])
+        self.assertIn("cdn.example:443:1.1.1.1", commands[0])
+
+    def test_atomic_publish_retries_without_overwriting_a_racing_writer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            temporary = root / ".incoming.part"
+            temporary.write_bytes(b"new")
+            (root / "Tema.mp3").write_bytes(b"racer")
+            published = publish_no_clobber(temporary, root, "Tema.mp3")
+            self.assertEqual((root / "Tema.mp3").read_bytes(), b"racer")
+            self.assertEqual(published.read_bytes(), b"new")
+            self.assertNotEqual(published.name, "Tema.mp3")
+
+    def test_atomic_publish_has_no_post_publish_unlink_window(self):
+        source = Path("temporary.part")
+        directory = Path("library")
+        with patch("app.server.rename_no_replace") as rename:
+            published = publish_no_clobber(source, directory, "Tema.mp3")
+        rename.assert_called_once_with(source, directory / "Tema.mp3")
+        self.assertEqual(published, directory / "Tema.mp3")
+        function = Path("app/server.py").read_text().split("def publish_no_clobber", 1)[1].split("def validate_playlist_name", 1)[0]
+        self.assertNotIn("unlink", function)
+
+    def test_failed_stream_removes_its_private_temporary_directory(self):
+        def api_requester(endpoint, payload):
+            return {
+                "status": "tunnel",
+                "url": "https://1.1.1.1/file",
+                "filename": "Tema.mp3",
+            }
+
+        def failing_stream(url, destination, max_bytes):
+            destination.write_bytes(b"partial-data")
+            raise ValueError("stream failed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            importer = CobaltImporter(
+                "https://cobalt.example/",
+                api_requester=api_requester,
+                stream_downloader=failing_stream,
+            )
+            with self.assertRaises(ValueError):
+                importer.download("https://video.example/1", root)
+            self.assertEqual(list(root.iterdir()), [])
+
+    def test_rejects_private_download_urls_returned_by_cobalt(self):
+        called = []
+
+        def stream_downloader(url, destination, max_bytes):
+            called.append(url)
+            return 1
+
+        importer = CobaltImporter(
+            "https://cobalt.example/",
+            api_requester=lambda endpoint, payload: {
+                "status": "tunnel",
+                "url": "https://127.0.0.1/internal",
+                "filename": "tema.mp3",
+            },
+            stream_downloader=stream_downloader,
+            attempts=1,
+            retry_delay=0,
+        )
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
+            importer.download("https://video.example/1", Path(tmp))
+        self.assertEqual(called, [])
+
+    def test_preserves_existing_track_when_cobalt_repeats_a_filename(self):
+        def stream_downloader(url, destination, max_bytes):
+            destination.write_bytes(b"new")
+            return 3
+
+        importer = CobaltImporter(
+            "https://cobalt.example/",
+            api_requester=lambda endpoint, payload: {
+                "status": "tunnel",
+                "url": "https://1.1.1.1/audio",
+                "filename": "Tema.mp3",
+            },
+            stream_downloader=stream_downloader,
+            attempts=1,
+            retry_delay=0,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Tema.mp3").write_bytes(b"old")
+            track = importer.download("https://video.example/1", root)
+            self.assertEqual((root / "Tema.mp3").read_bytes(), b"old")
+            self.assertEqual((root / track["filename"]).read_bytes(), b"new")
+            self.assertNotEqual(track["filename"], "Tema.mp3")
+
     def test_downloads_tunnel_result_atomically_as_mp3(self):
         class Response(io.BytesIO):
             def __enter__(self):
@@ -257,23 +418,27 @@ class CobaltImporterTests(unittest.TestCase):
 
         calls = []
 
-        def opener(request, timeout):
-            calls.append((request.full_url, request.data, timeout))
-            if request.data is not None:
-                return Response(json.dumps({
-                    "status": "tunnel",
-                    "url": "https://media.example/file",
-                    "filename": "Artista - Tema.webm",
-                }).encode())
-            return Response(b"mp3-data")
+        def api_requester(endpoint, payload):
+            calls.append((endpoint, payload))
+            return {
+                "status": "tunnel",
+                "url": "https://1.1.1.1/file",
+                "filename": "Artista - Tema.webm",
+            }
+
+        def stream_downloader(url, destination, max_bytes):
+            destination.write_bytes(b"mp3-data")
+            return 8
 
         with tempfile.TemporaryDirectory() as tmp:
-            result = CobaltImporter("https://cobalt.example/", opener=opener).download(
+            result = CobaltImporter(
+                "https://cobalt.example/", api_requester=api_requester, stream_downloader=stream_downloader
+            ).download(
                 "https://video.example/watch/123", Path(tmp)
             )
             self.assertEqual(result["filename"], "Artista - Tema.mp3")
             self.assertEqual((Path(tmp) / result["filename"]).read_bytes(), b"mp3-data")
-            self.assertEqual(len(calls), 2)
+            self.assertEqual(len(calls), 1)
 
 
     def test_falls_back_when_first_instance_fails(self):
@@ -284,20 +449,24 @@ class CobaltImporterTests(unittest.TestCase):
             def __exit__(self, *_):
                 self.close()
 
-        def opener(request, timeout):
-            if request.full_url == "https://one.example/":
-                raise HTTPError(request.full_url, 403, "Forbidden", None, None)
-            if request.data is not None:
-                return Response(json.dumps({
-                    "status": "tunnel",
-                    "url": "https://media.example/file",
-                    "filename": "Tema.mp3",
-                }).encode())
-            return Response(b"mp3")
+        def api_requester(endpoint, payload):
+            if endpoint == "https://one.example/":
+                raise HTTPError(endpoint, 403, "Forbidden", None, None)
+            return {
+                "status": "tunnel",
+                "url": "https://1.1.1.1/file",
+                "filename": "Tema.mp3",
+            }
+
+        def stream_downloader(url, destination, max_bytes):
+            destination.write_bytes(b"mp3")
+            return 3
 
         with tempfile.TemporaryDirectory() as tmp:
             importer = CobaltImporter(
-                ["https://one.example/", "https://two.example/"], opener=opener
+                ["https://one.example/", "https://two.example/"],
+                api_requester=api_requester,
+                stream_downloader=stream_downloader,
             )
             result = importer.download("https://video.example/1", Path(tmp))
             self.assertEqual(result["filename"], "Tema.mp3")
@@ -313,12 +482,12 @@ class CobaltImporterTests(unittest.TestCase):
 
         calls = []
 
-        def opener(request, timeout):
-            return Response(json.dumps({
+        def api_requester(endpoint, payload):
+            return {
                 "status": "tunnel",
-                "url": "https://media.example/file",
+                "url": "https://1.1.1.1/file",
                 "filename": "Tema.mp3",
-            }).encode())
+            }
 
         def stream_downloader(url, destination, max_bytes):
             calls.append((url, max_bytes))
@@ -328,12 +497,12 @@ class CobaltImporterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             importer = CobaltImporter(
                 "https://cobalt.example/",
-                opener=opener,
+                api_requester=api_requester,
                 stream_downloader=stream_downloader,
             )
             result = importer.download("https://video.example/1", Path(tmp))
             self.assertEqual(result["bytes"], 5)
-            self.assertEqual(calls[0][0], "https://media.example/file")
+            self.assertEqual(calls[0][0], "https://1.1.1.1/file")
 
 
     def test_uses_injected_api_requester(self):
@@ -343,7 +512,7 @@ class CobaltImporterTests(unittest.TestCase):
             calls.append((endpoint, payload["url"]))
             return {
                 "status": "tunnel",
-                "url": "https://media.example/file",
+                "url": "https://1.1.1.1/file",
                 "filename": "Tema.mp3",
             }
 
@@ -370,7 +539,7 @@ class CobaltImporterTests(unittest.TestCase):
                 raise ValueError("temporal")
             return {
                 "status": "tunnel",
-                "url": "https://media.example/file",
+                "url": "https://1.1.1.1/file",
                 "filename": "Tema.mp3",
             }
 
@@ -391,6 +560,49 @@ class CobaltImporterTests(unittest.TestCase):
 
 
 class ImportManagerTests(unittest.TestCase):
+    def test_submit_returns_an_immutable_queued_snapshot_and_rolls_back_rejection(self):
+        class Importer:
+            def download(self, url, music_dir):
+                return {"filename": "tema.mp3", "title": "tema", "bytes": 1}
+
+        class ImmediateExecutor:
+            def submit(self, callback, *args):
+                callback(*args)
+
+        class RejectingExecutor:
+            def submit(self, callback, *args):
+                raise RuntimeError("stopped")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = ImportManager(Importer(), Path(tmp))
+            manager.executor = ImmediateExecutor()
+            self.assertEqual(manager.submit("https://example.com/one")["status"], "queued")
+
+            rejected = ImportManager(Importer(), Path(tmp))
+            rejected.executor = RejectingExecutor()
+            with self.assertRaisesRegex(RuntimeError, "stopped"):
+                rejected.submit("https://example.com/two")
+            self.assertEqual(rejected.pending, 0)
+            self.assertEqual(rejected.jobs, {})
+
+    def test_rejects_jobs_when_the_bounded_queue_is_full(self):
+        started = Event()
+        release = Event()
+
+        class BlockingImporter:
+            def download(self, source_url, destination):
+                started.set()
+                release.wait(2)
+                return {"filename": "tema.mp3", "title": "tema", "bytes": 1}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = ImportManager(BlockingImporter(), Path(tmp), max_pending=1)
+            manager.submit("https://example.com/one")
+            self.assertTrue(started.wait(1))
+            with self.assertRaises(ImportBusyError):
+                manager.submit("https://example.com/two")
+            release.set()
+
     def test_runs_job_and_records_completed_track(self):
         class Importer:
             def download(self, url, music_dir):
@@ -410,6 +622,61 @@ class ImportManagerTests(unittest.TestCase):
             self.assertEqual(job["status"], "done")
             self.assertEqual(job["track"]["title"], "Tema")
             self.assertNotIn("url", job)
+
+    def test_stores_download_in_the_users_library_and_registers_track(self):
+        class Importer:
+            def download(self, url, music_dir):
+                music_dir.mkdir(parents=True, exist_ok=True)
+                (music_dir / "Tema.mp3").write_bytes(b"audio")
+                return {"filename": "Tema.mp3", "title": "Tema", "bytes": 5}
+
+        class TrackStore:
+            def __init__(self):
+                self.calls = []
+
+            def register_track(self, user_id, track):
+                self.calls.append((user_id, track))
+                return {"id": 22, **track, "url": "/media/22"}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TrackStore()
+            manager = ImportManager(Importer(), Path(tmp), track_store=store)
+            queued = manager.submit("https://example.com/video", user_id=7)
+            deadline = time.monotonic() + 2
+            job = queued
+            while time.monotonic() < deadline:
+                job = manager.get(queued["id"], user_id=7)
+                if job and job["status"] == "done":
+                    break
+                time.sleep(0.01)
+
+            self.assertTrue((Path(tmp) / "7" / "Tema.mp3").exists())
+            self.assertEqual(store.calls[0][0], 7)
+            self.assertEqual(job["track"]["id"], 22)
+            self.assertIsNone(manager.get(queued["id"], user_id=8))
+
+    def test_preserves_published_orphan_when_database_registration_fails(self):
+        class Importer:
+            def download(self, url, music_dir):
+                music_dir.mkdir(parents=True, exist_ok=True)
+                (music_dir / "Huerfana.mp3").write_bytes(b"audio")
+                return {"filename": "Huerfana.mp3", "title": "Huerfana", "bytes": 5}
+
+        class FailingStore:
+            def register_track(self, user_id, track):
+                raise RuntimeError("database unavailable")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = ImportManager(Importer(), Path(tmp), track_store=FailingStore())
+            queued = manager.submit("https://example.com/video", user_id=7)
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                job = manager.get(queued["id"], user_id=7)
+                if job and job["status"] == "error":
+                    break
+                time.sleep(0.01)
+            self.assertEqual(job["status"], "error")
+            self.assertEqual((Path(tmp) / "7" / "Huerfana.mp3").read_bytes(), b"audio")
 
 
 class StaticAssetTests(unittest.TestCase):
@@ -461,14 +728,83 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn('id="search-form"', html)
         self.assertIn('id="search-results"', html)
         self.assertIn('id="preview-frame"', html)
-        self.assertIn('id="search-password"', html)
+        self.assertNotIn('id="search-password"', html)
         self.assertIn("/api/search?q=", script)
         self.assertIn("https://www.youtube-nocookie.com/embed/", script)
         self.assertIn("downloadResult", script)
+        self.assertNotIn("X-Import-Password", script)
+
+    def test_ui_exposes_login_profile_and_personal_playlists(self):
+        html = Path("app/static/index.html").read_text()
+        script = Path("app/static/app.js").read_text()
+        self.assertIn('id="login-form"', html)
+        self.assertIn('id="profile-dialog"', html)
+        self.assertIn('id="playlists-view"', html)
+        self.assertIn("add.className = 'list-action'", script)
+        self.assertIn("/api/playlists", script)
+        show_login = script.split("function showLogin()", 1)[1].split("function showApp", 1)[0]
+        self.assertIn("selectedPlaylist = null", show_login)
+        self.assertIn("playlist-tracks", show_login)
+        self.assertIn("sessionGeneration += 1", show_login)
+        self.assertGreaterEqual(script.count("generation !== sessionGeneration"), 3)
+        self.assertIn("requestId !== tracksRequest", script)
+        self.assertIn("requestId !== playlistsRequest", script)
+        self.assertIn("requestId !== playlistRequest", script)
+        self.assertIn("if (addDialog.open) addDialog.close()", show_login)
+        self.assertGreaterEqual(script.count("if (!isSessionCurrent(context)) return"), 1)
+        self.assertIn("playlistId: playlist.id", script)
+        self.assertIn("async function authenticatedJson", script)
+        self.assertIn("const requestId = ++identityRequest", script)
+        self.assertIn("const dialogId = ++addDialogRequest", script)
+        self.assertIn("mutationId !== playlistMutationRequest", script)
+        self.assertIn("navigator.locks.request('elmasarrecho-identity'", script)
+        self.assertIn("if (!navigator.locks?.request)", script)
+        self.assertNotIn("identityFallback", script)
+        self.assertIn("function reportAsync", script)
+        self.assertGreaterEqual(script.count("reportAsync("), 7)
+        self.assertIn("function playAudio", script)
+        self.assertNotIn("audio.play()", script.replace("return audio.play().catch", ""))
+        self.assertIn("function setAccountControlsDisabled", script)
+        self.assertGreaterEqual(script.count("setAccountControlsDisabled(true)"), 3)
+        self.assertIn("submit.disabled = true", script.split("#playlist-form", 1)[1])
+        self.assertIn("remove.disabled = true", script)
+        self.assertIn("button.disabled = true", script.split("async function openAddDialog", 1)[1])
+        self.assertIn("deleteButton.disabled = true", script)
+        self.assertIn("addEventListener('storage'", script)
+        identity_lock = script.split("function withIdentityLock", 1)[1].split("function setMessage", 1)[0]
+        self.assertIn("announceIdentityChange('before')", identity_lock)
+        self.assertIn("announceIdentityChange('after')", identity_lock)
+        self.assertIn("finally", identity_lock)
+        self.assertIn("if (payload.phase === 'before') showLogin()", identity_lock)
+        self.assertNotIn("catch (_) { /* almacenamiento deshabilitado */ }", identity_lock)
+        self.assertIn("mutationId !== accountMutationRequest", script)
+        self.assertIn("requestId === downloadRequest", script)
+        self.assertIn('id="password-submit"', html)
+
+    def test_successful_identity_mutations_override_earlier_cross_tab_events(self):
+        script = Path("app/static/app.js").read_text()
+        login = script.split("#login-form", 1)[1].split("#profile-open", 1)[0]
+        login_success = login.split("const payload =", 1)[1].split("establishSession", 1)[0]
+        self.assertNotIn("requestId !== identityRequest", login_success)
+        self.assertIn("establishSession(payload.user)", login)
+
+        password = script.split("document.querySelector('#password-form').addEventListener", 1)[1].split("document.querySelector('#logout').addEventListener", 1)[0]
+        password_success = password.split("await withIdentityLock", 1)[1].split("showLogin", 1)[0]
+        self.assertNotIn("mutationId !== accountMutationRequest", password_success)
+        self.assertIn("showLogin()", password)
+
+        logout = script.split("document.querySelector('#logout').addEventListener", 1)[1].split("if ('mediaSession'", 1)[0]
+        logout_success = logout.split("await withIdentityLock", 1)[1].split("showLogin", 1)[0]
+        self.assertNotIn("mutationId !== accountMutationRequest", logout_success)
+        self.assertIn("showLogin()", logout)
 
     def test_runtime_configures_the_youtube_searcher(self):
         runtime = Path("run.py").read_text()
         self.assertIn("YouTubeSearcher", runtime)
+        self.assertIn("password=os.environ[\"PGPASSWORD\"]", runtime)
+        compose = Path("docker-compose.yml").read_text()
+        self.assertNotIn("DATABASE_URL: postgresql://elmasarrecho", compose)
+        self.assertIn("PGPASSWORD: ${POSTGRES_PASSWORD}", compose)
         self.assertIn("searcher=", runtime)
 
 

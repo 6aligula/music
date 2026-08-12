@@ -15,109 +15,192 @@
 </head>
 <body>
   <div class="grain" aria-hidden="true"></div>
-  <header class="masthead">
-    <a class="brand" href="/" aria-label="El Más Arrecho, inicio">
-      <span>EL MÁS</span><strong>ARRECHO</strong>
-    </a>
-    <p class="signal"><i></i> señal en directo</p>
-  </header>
 
-  <nav class="tabs" aria-label="Secciones">
-    <button class="tab active" type="button" data-view="library" aria-selected="true">Escuchar</button>
-    <button class="tab" type="button" data-view="search" aria-selected="false">Buscar música</button>
-  </nav>
-
-  <main>
-    <div id="library-view" class="view">
-      <section class="hero">
-        <div class="hero-copy">
-          <p class="eyebrow">Archivo personal · selección sin algoritmo</p>
-          <h1>Sube el volumen.<br><em>Lo demás sobra.</em></h1>
-          <p class="intro">Una colección hecha a mano, tema a tema. Sin anuncios, sin recomendaciones, sin ruido entre canciones.</p>
-        </div>
-        <div class="deck" aria-hidden="true">
-          <div class="record" id="record"><span></span></div>
-          <div class="needle"></div>
-          <div class="deck-label">EMA<br><small>33⅓</small></div>
-        </div>
-      </section>
-
-      <section class="library" aria-labelledby="library-title">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">La colección</p>
-            <h2 id="library-title">Temas guardados</h2>
-          </div>
-          <p class="counter"><strong id="count">—</strong> pistas</p>
-        </div>
-        <div id="empty" class="empty" hidden>
-          <span>La aguja está lista.</span>
-          <p>La primera canción está en camino.</p>
-        </div>
-        <ol id="tracks" class="tracks" aria-live="polite"></ol>
-      </section>
-    </div>
-
-    <section id="search-view" class="view search-view" hidden aria-labelledby="search-title">
-      <header class="search-head">
-        <div>
-          <p class="eyebrow">Escaparate de YouTube · archivo propio</p>
-          <h1 id="search-title">Busca.<br><em>Prueba.</em><br>Guarda.</h1>
-        </div>
-        <form id="search-form" class="search-form">
-          <label for="search-query">Canción, artista o género</label>
-          <div class="search-line">
-            <input id="search-query" name="q" type="search" autocomplete="off" placeholder="Rels B, bachata, 2Pac…" required maxlength="120">
-            <button id="search-submit" type="submit">Buscar</button>
-          </div>
-          <label for="search-password">Contraseña para guardar MP3</label>
-          <input id="search-password" name="password" type="password" autocomplete="current-password" placeholder="Solo se usa al descargar">
-        </form>
-      </header>
-
-      <div id="search-status" class="search-status" role="status" aria-live="polite" hidden></div>
-
-      <section id="preview" class="preview" hidden aria-labelledby="preview-title">
-        <div class="preview-copy">
-          <p class="eyebrow">Escucha antes de guardar</p>
-          <h2 id="preview-title">Vista previa</h2>
-          <p id="preview-channel"></p>
-        </div>
-        <div class="preview-video">
-          <iframe id="preview-frame" title="Vista previa de YouTube" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
-        </div>
-      </section>
-
-      <section class="results-section" aria-labelledby="results-title">
-        <div class="section-head results-head">
-          <div>
-            <p class="eyebrow">Resultados</p>
-            <h2 id="results-title">Elige un tema</h2>
-          </div>
-          <p class="counter"><strong id="result-count">0</strong> encontrados</p>
-        </div>
-        <div id="search-empty" class="search-empty">Busca arriba y prueba una canción antes de guardarla.</div>
-        <ol id="search-results" class="search-results" aria-live="polite"></ol>
-      </section>
+  <main id="login-view" class="login-view" aria-labelledby="login-title">
+    <section class="login-pass">
+      <div class="pass-mark" aria-hidden="true">
+        <span>EL MÁS</span>
+        <strong>ARRECHO</strong>
+        <i></i>
+      </div>
+      <form id="login-form" class="login-form">
+        <p class="eyebrow">Acceso al archivo personal</p>
+        <h1 id="login-title">Entra.<br><em>Dale play.</em></h1>
+        <label for="login-email">Correo</label>
+        <input id="login-email" name="email" type="email" autocomplete="username" required placeholder="tu@correo.com">
+        <label for="login-password">Contraseña</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" required minlength="10">
+        <p id="login-error" class="form-message" role="alert" hidden></p>
+        <button id="login-submit" type="submit">Entrar al archivo</button>
+      </form>
+      <p class="pass-stub" aria-hidden="true">ACCESO PERSONAL · 33⅓ RPM</p>
     </section>
   </main>
 
-  <footer class="player" id="player" hidden>
-    <div class="player-controls" aria-label="Controles de reproducción">
-      <button id="previous" class="skip" type="button" aria-label="Canción anterior">◀◀</button>
-      <button id="toggle" class="play" type="button" aria-label="Reproducir">▶</button>
-      <button id="next" class="skip" type="button" aria-label="Canción siguiente">▶▶</button>
-    </div>
-    <div class="now">
-      <span>Ahora suena</span>
-      <strong id="now-title">—</strong>
-    </div>
-    <span id="current">0:00</span>
-    <input id="progress" type="range" min="0" max="100" value="0" aria-label="Progreso de reproducción">
-    <span id="duration">0:00</span>
-    <label class="volume">VOL <input id="volume" type="range" min="0" max="1" step="0.05" value="0.85" aria-label="Volumen"></label>
-    <audio id="audio" preload="metadata"></audio>
-  </footer>
+  <div id="app-shell" hidden>
+    <header class="masthead">
+      <a class="brand" href="/" aria-label="El Más Arrecho, inicio">
+        <span>EL MÁS</span><strong>ARRECHO</strong>
+      </a>
+      <button id="profile-open" class="profile-chip" type="button">
+        <span id="profile-initial">—</span>
+        <strong id="profile-name">Perfil</strong>
+      </button>
+    </header>
+
+    <nav class="tabs" aria-label="Secciones">
+      <button class="tab active" type="button" data-view="library" aria-selected="true">Escuchar</button>
+      <button class="tab" type="button" data-view="search" aria-selected="false">Buscar música</button>
+      <button class="tab" type="button" data-view="playlists" aria-selected="false">Mis listas</button>
+    </nav>
+
+    <main>
+      <div id="library-view" class="view">
+        <section class="hero">
+          <div class="hero-copy">
+            <p class="eyebrow">Archivo personal · selección sin algoritmo</p>
+            <h1>Sube el volumen.<br><em>Lo demás sobra.</em></h1>
+            <p class="intro">Tu colección, tema a tema. Sin anuncios, sin recomendaciones y ahora ordenada a tu manera.</p>
+          </div>
+          <div class="deck" aria-hidden="true">
+            <div class="record" id="record"><span></span></div>
+            <div class="needle"></div>
+            <div class="deck-label">EMA<br><small>33⅓</small></div>
+          </div>
+        </section>
+
+        <section class="library" aria-labelledby="library-title">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Tu colección</p>
+              <h2 id="library-title">Temas guardados</h2>
+            </div>
+            <p class="counter"><strong id="count">—</strong> pistas</p>
+          </div>
+          <div id="empty" class="empty" hidden>
+            <span>La aguja está lista.</span>
+            <p>Busca una canción y guárdala para empezar.</p>
+          </div>
+          <ol id="tracks" class="tracks" aria-live="polite"></ol>
+        </section>
+      </div>
+
+      <section id="search-view" class="view search-view" hidden aria-labelledby="search-title">
+        <header class="search-head">
+          <div>
+            <p class="eyebrow">Escaparate de YouTube · archivo propio</p>
+            <h1 id="search-title">Busca.<br><em>Prueba.</em><br>Guarda.</h1>
+          </div>
+          <form id="search-form" class="search-form">
+            <label for="search-query">Canción, artista o género</label>
+            <div class="search-line">
+              <input id="search-query" name="q" type="search" autocomplete="off" placeholder="Rels B, bachata, 2Pac…" required maxlength="120">
+              <button id="search-submit" type="submit">Buscar</button>
+            </div>
+            <p class="search-note">Las descargas se guardan directamente en tu perfil.</p>
+          </form>
+        </header>
+
+        <div id="search-status" class="search-status" role="status" aria-live="polite" hidden></div>
+
+        <section id="preview" class="preview" hidden aria-labelledby="preview-title">
+          <div class="preview-copy">
+            <p class="eyebrow">Escucha antes de guardar</p>
+            <h2 id="preview-title">Vista previa</h2>
+            <p id="preview-channel"></p>
+          </div>
+          <div class="preview-video">
+            <iframe id="preview-frame" title="Vista previa de YouTube" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+          </div>
+        </section>
+
+        <section class="results-section" aria-labelledby="results-title">
+          <div class="section-head results-head">
+            <div><p class="eyebrow">Resultados</p><h2 id="results-title">Elige un tema</h2></div>
+            <p class="counter"><strong id="result-count">0</strong> encontrados</p>
+          </div>
+          <div id="search-empty" class="search-empty">Busca arriba y prueba una canción antes de guardarla.</div>
+          <ol id="search-results" class="search-results" aria-live="polite"></ol>
+        </section>
+      </section>
+
+      <section id="playlists-view" class="view playlists-view" hidden aria-labelledby="playlists-title">
+        <header class="playlist-hero">
+          <div>
+            <p class="eyebrow">Cajas de discos · solo tuyas</p>
+            <h1 id="playlists-title">Tus<br><em>listas.</em></h1>
+          </div>
+          <form id="playlist-form" class="playlist-form">
+            <label for="playlist-name">Nueva lista</label>
+            <div class="search-line">
+              <input id="playlist-name" maxlength="60" required placeholder="Bachata, reguetón, rock…">
+              <button type="submit">Crear lista</button>
+            </div>
+            <p id="playlist-message" class="form-message" role="status" hidden></p>
+          </form>
+        </header>
+        <div class="playlist-workspace">
+          <aside class="playlist-index" aria-label="Tus listas">
+            <p class="eyebrow">Estantería</p>
+            <div id="playlist-list" class="playlist-list"></div>
+          </aside>
+          <section class="playlist-detail" aria-live="polite">
+            <div class="section-head">
+              <div><p class="eyebrow">Lista abierta</p><h2 id="playlist-detail-title">Elige una lista</h2></div>
+              <button id="playlist-delete" class="text-action danger" type="button" hidden>Eliminar lista</button>
+            </div>
+            <p id="playlist-empty" class="search-empty">Elige una lista de la estantería.</p>
+            <ol id="playlist-tracks" class="tracks"></ol>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <footer class="player" id="player" hidden>
+      <div class="player-controls" aria-label="Controles de reproducción">
+        <button id="previous" class="skip" type="button" aria-label="Canción anterior">◀◀</button>
+        <button id="toggle" class="play" type="button" aria-label="Reproducir">▶</button>
+        <button id="next" class="skip" type="button" aria-label="Canción siguiente">▶▶</button>
+      </div>
+      <div class="now"><span>Ahora suena</span><strong id="now-title">—</strong></div>
+      <span id="current">0:00</span>
+      <input id="progress" type="range" min="0" max="100" value="0" aria-label="Progreso de reproducción">
+      <span id="duration">0:00</span>
+      <label class="volume">VOL <input id="volume" type="range" min="0" max="1" step="0.05" value="0.85" aria-label="Volumen"></label>
+      <audio id="audio" preload="metadata"></audio>
+    </footer>
+  </div>
+
+  <dialog id="add-dialog" class="paper-dialog">
+    <form method="dialog" class="dialog-close"><button aria-label="Cerrar">×</button></form>
+    <p class="eyebrow">Guardar en una lista</p>
+    <h2 id="add-dialog-title">Elige destino</h2>
+    <div id="add-dialog-lists" class="dialog-list"></div>
+  </dialog>
+
+  <dialog id="profile-dialog" class="paper-dialog profile-dialog">
+    <form method="dialog" class="dialog-close"><button aria-label="Cerrar">×</button></form>
+    <p class="eyebrow">Tu perfil</p>
+    <h2 id="profile-dialog-name">Perfil</h2>
+    <p id="profile-email" class="profile-email"></p>
+    <form id="profile-form" class="stack-form">
+      <label for="display-name">Nombre visible</label>
+      <input id="display-name" maxlength="60" required>
+      <button id="profile-submit" type="submit">Guardar nombre</button>
+    </form>
+    <details>
+      <summary>Cambiar contraseña</summary>
+      <form id="password-form" class="stack-form">
+        <label for="current-password">Contraseña actual</label>
+        <input id="current-password" type="password" autocomplete="current-password" required>
+        <label for="new-password">Nueva contraseña</label>
+        <input id="new-password" type="password" autocomplete="new-password" minlength="10" required>
+        <button id="password-submit" type="submit">Cambiar y cerrar sesiones</button>
+      </form>
+    </details>
+    <p id="profile-message" class="form-message" role="status" hidden></p>
+    <button id="logout" class="logout" type="button">Cerrar sesión</button>
+  </dialog>
 
   <script src="/app.js"></script>
 </body>

@@ -1,7 +1,7 @@
 .env
-music/*.mp3
-music/*.part
-music/*.webp
-music/*.jpg
+music/**/*.mp3
+music/**/*.part
+music/**/*.webp
+music/**/*.jpg
 __pycache__/
 *.pyc
