@@ -684,6 +684,15 @@ class StaticAssetTests(unittest.TestCase):
         css = Path("app/static/styles.css").read_text()
         self.assertIn(".player[hidden] { display: none; }", css)
 
+    def test_mobile_playlists_wrap_and_long_names_cannot_force_horizontal_scroll(self):
+        css = Path("app/static/styles.css").read_text()
+        mobile = css.split("@media (max-width: 760px)", 1)[1]
+        self.assertIn(".playlist-list { grid-template-columns: repeat(2, minmax(0, 1fr));", mobile)
+        self.assertIn(".playlist-card strong { min-width: 0; overflow-wrap: anywhere; }", mobile)
+        self.assertIn(".playlist-card span { flex: 0 0 auto; }", mobile)
+        self.assertNotIn("grid-auto-flow: column", mobile)
+        self.assertNotIn("overflow-x: auto", mobile)
+
     def test_page_exposes_installable_pwa_metadata(self):
         html = Path("app/static/index.html").read_text()
         self.assertIn('rel="manifest" href="/manifest.json"', html)
