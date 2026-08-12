@@ -193,9 +193,9 @@ input[type="range"] { accent-color: var(--copper); width: 100%; }
   .playlist-workspace { grid-template-columns: 1fr; }
   .playlist-index { border-right: 0; border-bottom: 2px solid var(--ink); }
   .playlist-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding-bottom: 8px; }
-  .playlist-card { min-width: 0; }
-  .playlist-card strong { min-width: 0; overflow-wrap: anywhere; }
-  .playlist-card span { flex: 0 0 auto; }
+  .playlist-card { min-width: 0; padding: 15px 10px; gap: 6px; }
+  .playlist-card strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(.78rem, 3.6vw, 1rem); }
+  .playlist-card span { flex: 0 0 auto; font-size: .56rem; }
   .search-head > div { border-right: 0; border-bottom: 2px solid var(--ink); }
   .search-form { padding: 48px 24px 58px; }
   .search-line { grid-template-columns: 1fr; }
