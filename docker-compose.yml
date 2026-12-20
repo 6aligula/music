@@ -19,6 +19,33 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  cobalt:
+    image: ghcr.io/imputnet/cobalt:11@sha256:63186dd68afd57ce3bb1f62cc4c139f5fa95b9c3e87a3cf5c6e4c7a570523f62
+    container_name: elmasarrecho-cobalt
+    restart: unless-stopped
+    environment:
+      API_URL: http://cobalt:9000/
+    expose:
+      - "9000"
+    networks:
+      - cobalt-control
+      - cobalt-egress
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:9000/"]
+      interval: 5s
+      timeout: 3s
+      start_period: 10s
+      retries: 20
+
   web:
     build: .
     container_name: elmasarrecho-web
@@ -26,7 +53,7 @@ services:
     expose:
       - "8080"
     environment:
-      COBALT_ENDPOINTS: ${COBALT_ENDPOINTS}
+      COBALT_INTERNAL_ENDPOINT: http://cobalt:9000/
       PGHOST: db
       PGPORT: "5432"
       PGDATABASE: elmasarrecho
@@ -36,8 +63,11 @@ services:
       - ./music:/music
     networks:
       - elmasarrecho-net
+      - cobalt-control
     depends_on:
       db:
+        condition: service_healthy
+      cobalt:
         condition: service_healthy
     security_opt:
       - no-new-privileges:true
@@ -80,3 +110,8 @@ volumes:
 networks:
   elmasarrecho-net:
     name: elmasarrecho-net
+  cobalt-control:
+    name: cobalt-control
+    internal: true
+  cobalt-egress:
+    name: cobalt-egress

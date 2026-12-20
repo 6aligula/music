@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -19,7 +20,6 @@ from app.server import (
     LoginAttemptLimiter,
     make_server,
     parse_byte_range,
-    request_cobalt_with_curl,
     safe_mp3_filename,
     publish_no_clobber,
     scan_tracks,
@@ -276,6 +276,139 @@ class SourceUrlTests(unittest.TestCase):
         with patch("app.server.socket.getaddrinfo", return_value=private), self.assertRaises(ValueError):
             validate_source_url("https://attacker.example/audio")
 
+    def test_rejects_embedded_credentials(self):
+        public = [(2, 1, 6, "", ("1.1.1.1", 443))]
+        with patch("app.server.socket.getaddrinfo", return_value=public):
+            for value in (
+                "https://user:pass@example.com/video",
+                "https://user@example.com/video",
+                "https://:pass@example.com/video",
+            ):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    validate_source_url(value)
+
+    def test_rejects_empty_userinfo_and_ascii_controls(self):
+        for value in (
+            "https://@example.com/video",
+            "https://example.com/a\nheader",
+            "https://example.com/a\rheader",
+            "https://example.com/a\x00b",
+            "https://example.com/a\x01b",
+            "https://example.com/a\x7fb",
+        ):
+            with self.subTest(value=repr(value)), self.assertRaises(ValueError):
+                validate_source_url(value)
+
+    def test_rejects_unicode_idn_and_trailing_dot_but_accepts_ascii_punycode(self):
+        public = [(2, 1, 6, "", ("1.1.1.1", 443))]
+        with patch("app.server.socket.getaddrinfo", return_value=public):
+            self.assertEqual(
+                validate_source_url("https://xn--bcher-kva.de/audio"),
+                "https://xn--bcher-kva.de/audio",
+            )
+        for value in ("https://bücher.de/audio", "https://example.com./audio"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                validate_source_url(value)
+
+    def test_rejects_percent_bearing_hosts_before_dns(self):
+        for value in (
+            "https://%65xample.com/audio",
+            "https://example%2ecom/audio",
+            "https://[2606:4700:4700::1111%eth0]/audio",
+            "https://[2606:4700:4700::1111%25eth0]/audio",
+        ):
+            with self.subTest(value=value), patch(
+                "app.server._resolve_public_addresses"
+            ) as resolve, self.assertRaises(ValueError):
+                validate_source_url(value)
+            resolve.assert_not_called()
+
+    def test_rejects_noncanonical_ipv4_forms_before_dns(self):
+        for host in ("2130706433", "0177.0.0.1", "0x7f.0.0.1", "127.1"):
+            value = f"https://{host}/audio"
+            with self.subTest(value=value), patch(
+                "app.server._resolve_public_addresses", return_value=["1.1.1.1"]
+            ) as resolve, self.assertRaises(ValueError):
+                validate_source_url(value)
+            resolve.assert_not_called()
+
+    def test_rejects_signed_or_whitespace_hosts_before_dns(self):
+        unsafe = (
+            "https://+2130706433/audio",
+            "https://-2130706433/audio",
+            "https://+127.0.0.1/audio",
+            "https://127.+0.0.1/audio",
+            "https://127.-0.0.1/audio",
+            "https:// 2130706433/audio",
+            "https://2130706433 /audio",
+            "https://127. 0.0.1/audio",
+        )
+        for value in unsafe:
+            with self.subTest(value=value), patch(
+                "app.server._resolve_public_addresses", return_value=["1.1.1.1"]
+            ) as resolve, self.assertRaises(ValueError):
+                validate_source_url(value)
+            resolve.assert_not_called()
+
+    def test_accepts_legitimate_ascii_dns_hostnames(self):
+        public = [(2, 1, 6, "", ("1.1.1.1", 443))]
+        for host in (
+            "example.com",
+            "123.example.com",
+            "1.2.example.com",
+            "0x7f.example.com",
+            "xn--bcher-kva.de",
+        ):
+            with self.subTest(host=host), patch(
+                "app.server.socket.getaddrinfo", return_value=public
+            ):
+                self.assertEqual(
+                    validate_source_url(f"https://{host}/audio"),
+                    f"https://{host}/audio",
+                )
+
+    def test_noncanonical_ipv4_probe_never_executes_curl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker = root / "curl-ran"
+            fake_curl = root / "curl"
+            fake_curl.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 99\n")
+            fake_curl.chmod(0o755)
+            with patch.dict(os.environ, {"PATH": f"{root}:{os.environ['PATH']}"}), patch(
+                "app.server._resolve_public_addresses", return_value=["1.1.1.1"]
+            ) as resolve:
+                for host in ("2130706433", "0177.0.0.1", "0x7f.0.0.1", "127.1"):
+                    with self.subTest(host=host), self.assertRaises(ValueError):
+                        download_with_curl(f"https://{host}/audio", root / "audio.part", 100)
+            resolve.assert_not_called()
+            self.assertFalse(marker.exists(), "curl llegó a ejecutarse para una IPv4 no canónica")
+
+    def test_rejects_invalid_ports_for_hostnames_ipv4_and_ipv6(self):
+        hosts = ("example.com", "1.1.1.1", "[2606:4700:4700::1111]")
+        for host in hosts:
+            for port in ("bad", "0", "65536"):
+                value = f"https://{host}:{port}/audio"
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    validate_source_url(value)
+
+    def test_percent_hostname_probe_never_executes_the_curl_sentinel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker = root / "curl-ran"
+            fake_curl = root / "curl"
+            fake_curl.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 99\n")
+            fake_curl.chmod(0o755)
+            with patch.dict(os.environ, {"PATH": f"{root}:{os.environ['PATH']}"}), patch(
+                "app.server._resolve_public_addresses",
+                return_value=["2606:4700:4700::1111"],
+            ), self.assertRaises(ValueError):
+                download_with_curl(
+                    "https://[2606:4700:4700::1111%25eth0]/audio",
+                    root / "audio.part",
+                    100,
+                )
+            self.assertFalse(marker.exists(), "curl llegó a ejecutarse para un hostname inseguro")
+
 
 class FilenameTests(unittest.TestCase):
     def test_sanitizes_remote_filename_and_forces_mp3(self):
@@ -287,26 +420,18 @@ class CobaltImporterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "transporte Cobalt"):
             CobaltImporter("https://cobalt.example/")
 
-    def test_cobalt_api_curl_disables_proxies_and_non_https_protocols(self):
-        completed = type("Completed", (), {"returncode": 0, "stdout": "{}", "stderr": ""})()
-        public = [(2, 1, 6, "", ("1.1.1.1", 443))]
-        with patch("app.server.socket.getaddrinfo", return_value=public), \
-                patch("app.server.subprocess.run", return_value=completed) as run:
-            request_cobalt_with_curl("https://cobalt.example/", {"url": "https://video.example/"})
-        command = run.call_args.args[0]
-        self.assertIn("--noproxy", command)
-        self.assertIn("--proto", command)
-        self.assertIn("=https", command)
-        with self.assertRaises(ValueError):
-            request_cobalt_with_curl("http://cobalt.example/", {})
-
     def test_curl_download_is_pinned_to_the_validated_public_ip(self):
         public = [(2, 1, 6, "", ("1.1.1.1", 443))]
         commands = []
+        configs = []
 
         def run(command, **kwargs):
             commands.append(command)
-            Path(command[command.index("--output") + 1]).write_bytes(b"audio")
+            config = Path(command[command.index("--config") + 1]).read_text()
+            configs.append(config)
+            output_line = next(line for line in config.splitlines() if line.startswith("output = "))
+            output = output_line.split("=", 1)[1].strip()[1:-1]
+            Path(output).write_bytes(b"audio")
             return type("Result", (), {"returncode": 0, "stderr": ""})()
 
         with tempfile.TemporaryDirectory() as tmp, \
@@ -314,9 +439,68 @@ class CobaltImporterTests(unittest.TestCase):
              patch("app.server.subprocess.run", side_effect=run):
             destination = Path(tmp) / "audio.part"
             self.assertEqual(download_with_curl("https://cdn.example/audio", destination, 100), 5)
-        self.assertIn("--resolve", commands[0])
-        self.assertIn("--noproxy", commands[0])
-        self.assertIn("cdn.example:443:1.1.1.1", commands[0])
+        self.assertEqual(commands[0][0:2], ["curl", "--config"])
+        self.assertNotIn("https://cdn.example/audio", commands[0])
+        self.assertIn('resolve = "cdn.example:443:1.1.1.1"', configs[0])
+        self.assertIn('noproxy = "*"', configs[0])
+
+    def test_ipv6_literal_resolve_uses_curl_brackets_for_host_and_address(self):
+        public = [(10, 1, 6, "", ("2606:4700:4700::1111", 443, 0, 0))]
+        configs = []
+
+        def run(command, **kwargs):
+            config = Path(command[command.index("--config") + 1]).read_text()
+            configs.append(config)
+            output = next(
+                line.split("=", 1)[1].strip()[1:-1]
+                for line in config.splitlines()
+                if line.startswith("output = ")
+            )
+            Path(output).write_bytes(b"audio")
+            return type("Result", (), {"returncode": 0})()
+
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "app.server.subprocess.run", side_effect=run
+        ):
+            destination = Path(tmp) / "audio.part"
+            self.assertEqual(
+                download_with_curl(
+                    "https://[2606:4700:4700::1111]/audio", destination, 100
+                ),
+                5,
+            )
+        self.assertIn(
+            'resolve = "[2606:4700:4700::1111]:443:[2606:4700:4700::1111]"',
+            configs[0],
+        )
+
+    def test_ascii_punycode_hostname_is_identical_in_url_and_resolve_pin(self):
+        public = [(2, 1, 6, "", ("1.1.1.1", 443))]
+        observed = {}
+
+        def run(command, **kwargs):
+            observed.update(kwargs)
+            config = Path(command[command.index("--config") + 1]).read_text()
+            observed["config"] = config
+            output = next(
+                line.split("=", 1)[1].strip()[1:-1]
+                for line in config.splitlines()
+                if line.startswith("output = ")
+            )
+            Path(output).write_bytes(b"audio")
+            return type("Result", (), {"returncode": 0})()
+
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "app.server.socket.getaddrinfo", return_value=public
+        ), patch("app.server.subprocess.run", side_effect=run):
+            download_with_curl(
+                "https://xn--bcher-kva.de/audio", Path(tmp) / "audio.part", 100
+            )
+        self.assertIn('url = "https://xn--bcher-kva.de/audio"', observed["config"])
+        self.assertIn('resolve = "xn--bcher-kva.de:443:1.1.1.1"', observed["config"])
+        self.assertIs(observed["stdout"], subprocess.DEVNULL)
+        self.assertIs(observed["stderr"], subprocess.DEVNULL)
+        self.assertNotIn("capture_output", observed)
 
     def test_atomic_publish_retries_without_overwriting_a_racing_writer(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -936,6 +1120,21 @@ class HttpServerTests(unittest.TestCase):
         self.assertEqual(response.status, 202)
         self.assertEqual(payload, {"id": "job-1", "status": "queued"})
         self.assertEqual(self.import_manager.urls, ["https://example.com/video"])
+
+    def test_import_endpoint_rejects_invalid_ports_synchronously(self):
+        for host in ("example.com", "1.1.1.1", "[2606:4700:4700::1111]"):
+            for port in ("bad", "0", "65536"):
+                request = Request(
+                    f"{self.base}/api/import",
+                    data=json.dumps({"url": f"https://{host}:{port}/video"}).encode(),
+                    headers={"Content-Type": "application/json", "X-Import-Password": "secret"},
+                    method="POST",
+                )
+                with self.subTest(host=host, port=port):
+                    with self.assertRaises(HTTPError) as caught:
+                        urlopen(request)
+                    self.assertEqual(caught.exception.code, 400)
+        self.assertEqual(self.import_manager.urls, [])
 
     def test_import_status_requires_password_and_returns_job(self):
         request = Request(

@@ -5,3 +5,4 @@ music/**/*.webp
 music/**/*.jpg
 __pycache__/
 *.pyc
+.hermes/

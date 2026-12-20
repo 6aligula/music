@@ -2,8 +2,10 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import math
 import os
+import queue
 import re
 import secrets
 import socket
@@ -22,27 +24,277 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 from app.filesystem import rename_no_replace
 
 
+def _reject_ascii_controls(value: str, message: str) -> str:
+    if not isinstance(value, str) or any(ord(character) < 32 or ord(character) == 127 for character in value):
+        raise ValueError(message)
+    return value
+
+
+class BoundedDnsResolver:
+    """Resolve through fixed daemon workers with bounded total outstanding work."""
+
+    def __init__(self, max_workers=2, max_pending=4, timeout=2.0, lookup=None):
+        if max_workers < 1 or max_pending < max_workers or timeout <= 0:
+            raise ValueError("Configuración DNS inválida")
+        self.timeout = timeout
+        self.lookup = lookup
+        self.capacity = threading.BoundedSemaphore(max_pending)
+        self.tasks = queue.Queue(maxsize=max_pending)
+        self.state_lock = threading.Lock()
+        self.closed = False
+        self.workers = []
+        for number in range(max_workers):
+            worker = threading.Thread(target=self._worker, name=f"dns-{number}", daemon=True)
+            worker.start()
+            self.workers.append(worker)
+
+    def _worker(self):
+        while True:
+            task = self.tasks.get()
+            if task is None:
+                self.tasks.task_done()
+                return
+            try:
+                lookup = self.lookup or socket.getaddrinfo
+                try:
+                    result = lookup(task["hostname"], task["port"], type=socket.SOCK_STREAM)
+                    error = None
+                except Exception as caught:
+                    result = None
+                    error = caught
+                with task["lock"]:
+                    if not task["cancelled"]:
+                        task["result"] = result
+                        task["error"] = error
+                        task["done"] = True
+                task["event"].set()
+            finally:
+                self.capacity.release()
+                self.tasks.task_done()
+
+    def resolve(self, hostname: str, port: int):
+        task = {
+            "hostname": hostname, "port": port, "event": threading.Event(),
+            "lock": threading.Lock(), "cancelled": False, "done": False,
+            "result": None, "error": None,
+        }
+        with self.state_lock:
+            if self.closed:
+                raise ValueError("El resolvedor DNS está cerrado")
+            if not self.capacity.acquire(blocking=False):
+                raise ValueError("El resolvedor DNS está ocupado")
+            try:
+                self.tasks.put_nowait(task)
+            except Exception:
+                self.capacity.release()
+                raise
+        signalled = task["event"].wait(self.timeout)
+        with task["lock"]:
+            if signalled or task["done"]:
+                error = task["error"]
+                result = task["result"]
+            else:
+                task["cancelled"] = True
+                raise ValueError("La resolución DNS agotó el tiempo")
+        if error is not None:
+            if isinstance(error, OSError):
+                raise ValueError("La URL debe resolver a una dirección pública") from error
+            raise error
+        return result
+
+    def shutdown(self, join_timeout=0.2):
+        if join_timeout < 0:
+            raise ValueError("Timeout de cierre DNS inválido")
+        with self.state_lock:
+            if self.closed:
+                return
+            self.closed = True
+            while True:
+                try:
+                    task = self.tasks.get_nowait()
+                except queue.Empty:
+                    break
+                if task is not None:
+                    with task["lock"]:
+                        task["cancelled"] = True
+                        task["error"] = ValueError("El resolvedor DNS está cerrado")
+                        task["done"] = True
+                    task["event"].set()
+                    self.capacity.release()
+                self.tasks.task_done()
+            for _worker in self.workers:
+                self.tasks.put_nowait(None)
+        deadline = time.monotonic() + join_timeout
+        for worker in self.workers:
+            worker.join(max(0, deadline - time.monotonic()))
+
+
+_dns_resolver = BoundedDnsResolver()
+
+
+def _resolve_public_addresses(hostname: str, port: int) -> list[str]:
+    addresses = _dns_resolver.resolve(hostname, port)
+    public = []
+    for item in addresses:
+        try:
+            address = str(ipaddress.ip_address(item[4][0]))
+        except (ValueError, TypeError, IndexError) as error:
+            raise ValueError("La URL debe resolver únicamente a direcciones públicas") from error
+        if not ipaddress.ip_address(address).is_global:
+            raise ValueError("La URL debe resolver únicamente a direcciones públicas")
+        public.append(address)
+    if not public:
+        raise ValueError("La URL debe resolver únicamente a direcciones públicas")
+    return public
+
+
+_DNS_LABEL_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+
+
+def _has_strict_host_syntax(hostname: str) -> bool:
+    """Accept only canonical IP literals or RFC-style ASCII DNS labels."""
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        if not hostname or len(hostname) > 253:
+            return False
+        return all(_DNS_LABEL_RE.fullmatch(label) for label in hostname.split("."))
+    return True
+
+
+def _looks_like_noncanonical_ipv4(hostname: str) -> bool:
+    """Reject legacy inet_aton forms that curl may canonicalize differently."""
+    try:
+        ipaddress.IPv4Address(hostname)
+    except ipaddress.AddressValueError:
+        components = hostname.split(".")
+        if not 1 <= len(components) <= 4:
+            return False
+        return all(
+            re.fullmatch(r"(?:0[xX][0-9A-Fa-f]+|[0-9]+)", component) is not None
+            for component in components
+        )
+    return False
+
+
 def validate_source_url(value: str) -> str:
+    _reject_ascii_controls(value, "Introduce una URL HTTPS válida")
     value = value.strip()
     parsed = urlsplit(value)
-    if parsed.scheme != "https" or not parsed.hostname or len(value) > 2048:
+    try:
+        port = parsed.port
+    except ValueError as error:
+        raise ValueError("Introduce una URL HTTPS válida") from error
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or port == 0
+        or len(value) > 2048
+        or "@" in parsed.netloc
+    ):
         raise ValueError("Introduce una URL HTTPS válida")
-    hostname = parsed.hostname.casefold().rstrip(".")
+    hostname = parsed.hostname.casefold()
+    if "%" in hostname or not hostname.isascii() or hostname.endswith("."):
+        raise ValueError("Introduce una URL HTTPS válida")
+    if not _has_strict_host_syntax(hostname) or _looks_like_noncanonical_ipv4(hostname):
+        raise ValueError("Introduce una URL HTTPS válida")
     if hostname == "localhost" or hostname.endswith(".local"):
         raise ValueError("La URL debe ser pública")
     try:
         address = ipaddress.ip_address(hostname)
     except ValueError:
         try:
-            addresses = socket.getaddrinfo(hostname, parsed.port or 443, type=socket.SOCK_STREAM)
-        except OSError as error:
-            raise ValueError("La URL debe resolver a una dirección pública") from error
-        if not addresses or any(not ipaddress.ip_address(item[4][0]).is_global for item in addresses):
-            raise ValueError("La URL debe ser pública")
+            _resolve_public_addresses(hostname, port or 443)
+        except ValueError as error:
+            if "ocupado" in str(error) or "tiempo" in str(error):
+                raise
+            raise ValueError("La URL debe ser pública") from error
     else:
         if not address.is_global:
             raise ValueError("La URL debe ser pública")
     return value
+
+
+def validate_cobalt_internal_base(base: str) -> str:
+    """Validate an operator-configured Cobalt base as an exact ASCII origin."""
+    _reject_ascii_controls(base, "La configuración interna de Cobalt es inválida")
+    base = base.strip()
+    parsed = urlsplit(base)
+    try:
+        port = parsed.port
+    except ValueError as error:
+        raise ValueError("La configuración interna de Cobalt es inválida") from error
+    if (
+        parsed.scheme not in {"http", "https"} or not parsed.hostname
+        or port == 0 or "%" in parsed.hostname
+        or not parsed.hostname.isascii() or parsed.hostname.endswith(".")
+        or not _has_strict_host_syntax(parsed.hostname.casefold())
+        or "@" in parsed.netloc or parsed.path not in {"", "/"}
+        or parsed.query or parsed.fragment
+    ):
+        raise ValueError("La configuración interna de Cobalt es inválida")
+    return base
+
+
+_COBALT_TUNNEL_FIELDS = {
+    "id": re.compile(r"[A-Za-z0-9_-]{21}"),
+    "exp": re.compile(r"[0-9]{13}"),
+    "sig": re.compile(r"[A-Za-z0-9_-]{43}"),
+    "sec": re.compile(r"[A-Za-z0-9_-]{43}"),
+    "iv": re.compile(r"[A-Za-z0-9_-]{22}"),
+}
+# Contract verified at image-pinned Cobalt revision a636575b09de1fc55d9b8cd98cac88f5f2f16b42:
+# api/src/stream/manage.js:createStream and api/src/core/api.js GET /tunnel.
+
+
+def _has_valid_cobalt_tunnel_query(query: str) -> bool:
+    if not query or "%" in query:
+        return False
+    values = {}
+    for field in query.split("&"):
+        if field.count("=") != 1:
+            return False
+        key, value = field.split("=", 1)
+        if key in values or key not in _COBALT_TUNNEL_FIELDS or not value:
+            return False
+        values[key] = value
+    return set(values) == set(_COBALT_TUNNEL_FIELDS) and all(
+        pattern.fullmatch(values[key]) for key, pattern in _COBALT_TUNNEL_FIELDS.items()
+    )
+
+
+def validate_cobalt_internal_endpoint(endpoint: str, expected_base: str) -> str:
+    """Validate a Cobalt 11.7.1 `/tunnel` URL on the configured origin.
+
+    Never call this with a value derived from an inbound request; `endpoint` and
+    `expected_base` must both originate from trusted operator configuration or from
+    Cobalt's own server-side response, never from client-supplied input.
+    """
+    _reject_ascii_controls(endpoint, "El endpoint interno de Cobalt no es válido")
+    expected_base = validate_cobalt_internal_base(expected_base)
+    endpoint = endpoint.strip()
+    expected = urlsplit(expected_base)
+    parsed = urlsplit(endpoint)
+    try:
+        port = parsed.port
+    except ValueError as error:
+        raise ValueError("El endpoint interno de Cobalt no es válido") from error
+    if (
+        parsed.scheme != expected.scheme
+        or not parsed.hostname
+        or port == 0
+        or "%" in parsed.hostname
+        or not parsed.hostname.isascii()
+        or parsed.hostname.endswith(".")
+        or parsed.hostname.casefold() != expected.hostname.casefold()
+        or port != expected.port
+        or "@" in parsed.netloc
+        or parsed.fragment
+        or parsed.path != "/tunnel"
+        or not _has_valid_cobalt_tunnel_query(parsed.query)
+    ):
+        raise ValueError("El endpoint interno de Cobalt no es válido")
+    return endpoint
 
 
 class ImportBusyError(RuntimeError):
@@ -328,99 +580,217 @@ class YouTubeSearcher:
             self.semaphore.release()
 
 
-def request_cobalt_with_curl(endpoint: str, payload: dict) -> dict:
-    validated_endpoint = validate_source_url(endpoint)
-    parsed = urlsplit(validated_endpoint)
-    addresses = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
-    public_addresses = [str(item[4][0]) for item in addresses if ipaddress.ip_address(item[4][0]).is_global]
-    if not public_addresses or len(public_addresses) != len(addresses):
-        raise ValueError("La instancia Cobalt debe resolver únicamente a direcciones públicas")
-    pinned_ip = next((address for address in public_addresses if ":" not in address), public_addresses[0])
-    curl_ip = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
-    command = [
-        "curl",
-        "--fail-with-body",
-        "--silent",
-        "--show-error",
-        "--proto",
-        "=https",
-        "--noproxy",
-        "*",
-        "--resolve",
-        f"{parsed.hostname}:{parsed.port or 443}:{curl_ip}",
-        "--connect-timeout",
-        "20",
-        "--max-time",
-        "90",
-        "--header",
-        "Accept: application/json",
-        "--header",
-        "Content-Type: application/json",
-        "--data-binary",
-        "@-",
-        validated_endpoint,
-    ]
-    result = subprocess.run(
-        command,
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=100,
-    )
+_COBALT_API_MAX_RESPONSE_BYTES = 64 * 1024
+
+
+def _quote_curl_config_value(value: str) -> str:
+    _reject_ascii_controls(value, "Valor inválido para la configuración de curl")
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _write_private_curl_config(lines: list[str]) -> str:
+    for line in lines:
+        _reject_ascii_controls(line, "Valor inválido para la configuración de curl")
+    fd, path = tempfile.mkstemp(prefix=".curl-cfg-")
     try:
-        response = json.loads(result.stdout)
+        with os.fdopen(fd, "w") as handle:
+            handle.write("\n".join(lines) + "\n")
+    except Exception:
+        os.unlink(path)
+        raise
+    return path
+
+
+def _read_bounded_file(path: str, limit: int) -> bytes | None:
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return None
+    if size > limit:
+        return None
+    with open(path, "rb") as handle:
+        return handle.read(limit)
+
+
+def request_cobalt_internal_with_curl(endpoint: str, payload: dict, expected_base: str) -> dict:
+    validated_endpoint = validate_cobalt_internal_base(endpoint)
+    validated_base = validate_cobalt_internal_base(expected_base)
+    parsed = urlsplit(validated_endpoint)
+    expected = urlsplit(validated_base)
+    if (
+        parsed.scheme != expected.scheme
+        or parsed.hostname.casefold() != expected.hostname.casefold()
+        or parsed.port != expected.port
+    ):
+        raise ValueError("El endpoint interno de Cobalt no es válido")
+
+    output_fd, output_path = tempfile.mkstemp(prefix=".curl-out-")
+    os.close(output_fd)
+    config_path = None
+    try:
+        config_lines = [
+            f"url = {_quote_curl_config_value(validated_endpoint)}",
+            "fail-with-body",
+            "silent",
+            "show-error",
+            f"proto = {_quote_curl_config_value('=' + parsed.scheme)}",
+            f"noproxy = {_quote_curl_config_value('*')}",
+            'connect-timeout = "5"',
+            'max-time = "90"',
+            f"max-filesize = {_quote_curl_config_value(str(_COBALT_API_MAX_RESPONSE_BYTES))}",
+            f"output = {_quote_curl_config_value(output_path)}",
+            f"header = {_quote_curl_config_value('Accept: application/json')}",
+            f"header = {_quote_curl_config_value('Content-Type: application/json')}",
+            'data-binary = "@-"',
+        ]
+        config_path = _write_private_curl_config(config_lines)
+        result = subprocess.run(
+            ["curl", "--config", config_path],
+            input=json.dumps(payload),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=100,
+        )
+        response_bytes = _read_bounded_file(output_path, _COBALT_API_MAX_RESPONSE_BYTES)
+    finally:
+        if config_path is not None:
+            os.unlink(config_path)
+        Path(output_path).unlink(missing_ok=True)
+
+    try:
+        response = json.loads(response_bytes) if response_bytes is not None else None
     except json.JSONDecodeError:
         response = None
+    _parse_cobalt_prepare_response(response)
     if result.returncode != 0:
-        if response:
-            code = response.get("error", {}).get("code")
-            if code:
-                raise ValueError(code)
-        raise ValueError(result.stderr.strip() or "Falló el servicio de descarga")
-    if not isinstance(response, dict):
-        raise ValueError("El servicio devolvió una respuesta inválida")
+        raise ValueError("El servicio interno de descarga no respondió correctamente")
     return response
 
 
 def download_with_curl(url: str, destination: Path, max_bytes: int) -> int:
     validated_url = validate_source_url(url)
     parsed = urlsplit(validated_url)
-    addresses = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
-    public_addresses = [str(item[4][0]) for item in addresses if ipaddress.ip_address(item[4][0]).is_global]
-    if not public_addresses or len(public_addresses) != len(addresses):
-        raise ValueError("La URL debe resolver únicamente a direcciones públicas")
+    public_addresses = _resolve_public_addresses(parsed.hostname, parsed.port or 443)
     pinned_ip = next((address for address in public_addresses if ":" not in address), public_addresses[0])
     curl_ip = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
-    command = [
-        "curl",
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--proto",
-        "=https",
-        "--noproxy",
-        "*",
-        "--resolve",
-        f"{parsed.hostname}:{parsed.port or 443}:{curl_ip}",
-        "--connect-timeout",
-        "20",
-        "--max-time",
-        "300",
-        "--max-filesize",
-        str(max_bytes),
-        "--output",
-        str(destination),
-        validated_url,
+    curl_host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+    config_lines = [
+        f"url = {_quote_curl_config_value(validated_url)}",
+        "fail",
+        "silent",
+        "show-error",
+        f"proto = {_quote_curl_config_value('=https')}",
+        f"proto-redir = {_quote_curl_config_value('=https')}",
+        f"noproxy = {_quote_curl_config_value('*')}",
+        f"resolve = {_quote_curl_config_value(f'{curl_host}:{parsed.port or 443}:{curl_ip}')}",
+        'connect-timeout = "20"',
+        'max-time = "300"',
+        f"max-filesize = {_quote_curl_config_value(str(max_bytes))}",
+        f"output = {_quote_curl_config_value(str(destination))}",
     ]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=320)
+    config_path = _write_private_curl_config(config_lines)
+    try:
+        result = subprocess.run(
+            ["curl", "--config", config_path], stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, text=True, timeout=320
+        )
+    finally:
+        os.unlink(config_path)
     if result.returncode != 0:
-        raise ValueError(result.stderr.strip() or "Falló la descarga del audio")
+        raise ValueError("Falló la descarga del audio")
     total = destination.stat().st_size
     if total <= 0:
         raise ValueError("La descarga llegó vacía")
     if total > max_bytes:
         raise ValueError("El audio supera el límite de 30 MB")
     return total
+
+
+def download_cobalt_tunnel_with_curl(
+    url: str, destination: Path, max_bytes: int, expected_base: str
+) -> int:
+    validated_url = validate_cobalt_internal_endpoint(url, expected_base)
+    parsed = urlsplit(validated_url)
+    config_lines = [
+        f"url = {_quote_curl_config_value(validated_url)}",
+        "fail",
+        "silent",
+        "show-error",
+        f"proto = {_quote_curl_config_value('=' + parsed.scheme)}",
+        f"noproxy = {_quote_curl_config_value('*')}",
+        'connect-timeout = "10"',
+        'max-time = "300"',
+        f"max-filesize = {_quote_curl_config_value(str(max_bytes))}",
+        f"output = {_quote_curl_config_value(str(destination))}",
+    ]
+    config_path = _write_private_curl_config(config_lines)
+    try:
+        result = subprocess.run(
+            ["curl", "--config", config_path], stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, text=True, timeout=320
+        )
+    finally:
+        os.unlink(config_path)
+    if result.returncode != 0:
+        raise ValueError("No se pudo descargar el audio del servicio interno")
+    total = destination.stat().st_size
+    if total <= 0:
+        raise ValueError("La descarga llegó vacía")
+    if total > max_bytes:
+        raise ValueError("El audio supera el límite de 30 MB")
+    return total
+
+
+def _tag_import_phase(error: Exception, phase: str) -> None:
+    if not hasattr(error, "import_phase"):
+        error.import_phase = phase
+
+
+_MAX_COBALT_STATUS_LENGTH = 32
+_MAX_COBALT_URL_LENGTH = 4096
+_MAX_COBALT_FILENAME_LENGTH = 512
+_COBALT_GENERIC_PREPARE_ERROR = "No se pudo preparar el audio"
+_SAFE_COBALT_ERROR_CODE = re.compile(r"[A-Za-z0-9._-]{1,200}")
+
+
+def _prepare_failure(message: str) -> ValueError:
+    error = ValueError(message)
+    _tag_import_phase(error, "prepare")
+    return error
+
+
+def _parse_cobalt_prepare_response(result) -> tuple[str, str]:
+    """Validate Cobalt's response contract defensively against an adversarial peer.
+
+    Returns (media_url, filename_source). Raises a "prepare"-phase ValueError for
+    any shape, type, or size that does not match the documented contract.
+    """
+    if not isinstance(result, dict):
+        raise _prepare_failure(_COBALT_GENERIC_PREPARE_ERROR)
+
+    status = result.get("status")
+    if not isinstance(status, str) or not status or len(status) > _MAX_COBALT_STATUS_LENGTH:
+        raise _prepare_failure(_COBALT_GENERIC_PREPARE_ERROR)
+
+    if status not in {"tunnel", "redirect"}:
+        error = result.get("error")
+        code = error.get("code") if isinstance(error, dict) else None
+        if not isinstance(code, str) or not _SAFE_COBALT_ERROR_CODE.fullmatch(code):
+            code = _COBALT_GENERIC_PREPARE_ERROR
+        raise _prepare_failure(code)
+
+    raw_url = result.get("url")
+    if not isinstance(raw_url, str) or not raw_url or len(raw_url) > _MAX_COBALT_URL_LENGTH:
+        raise _prepare_failure(_COBALT_GENERIC_PREPARE_ERROR)
+
+    raw_filename = result.get("filename")
+    if isinstance(raw_filename, str) and raw_filename and len(raw_filename) <= _MAX_COBALT_FILENAME_LENGTH:
+        filename_source = raw_filename
+    else:
+        filename_source = "Nueva canción.mp3"
+
+    return raw_url, filename_source
 
 
 class CobaltImporter:
@@ -432,6 +802,8 @@ class CobaltImporter:
         api_requester=None,
         attempts: int = 1,
         retry_delay: float = 2,
+        cobalt_internal_base: str | None = None,
+        internal_stream_downloader=None,
     ):
         if isinstance(endpoints, str):
             endpoints = [endpoints]
@@ -443,6 +815,10 @@ class CobaltImporter:
         self.api_requester = api_requester
         self.attempts = max(1, attempts)
         self.retry_delay = max(0, retry_delay)
+        self.cobalt_internal_base = cobalt_internal_base
+        if cobalt_internal_base is not None and internal_stream_downloader is None:
+            raise ValueError("Falta un transporte interno seguro para Cobalt")
+        self.internal_stream_downloader = internal_stream_downloader
 
     def download(self, source_url: str, music_dir: Path) -> dict:
         last_error = None
@@ -455,8 +831,10 @@ class CobaltImporter:
             if attempt + 1 < self.attempts:
                 time.sleep(self.retry_delay * (attempt + 1))
         if last_error is None:
-            raise ValueError("No hay instancias de descarga configuradas")
-        raise ValueError(f"No se pudo obtener el audio: {last_error}")
+            error = ValueError("No hay instancias de descarga configuradas")
+            _tag_import_phase(error, "prepare")
+            raise error
+        raise last_error
 
     def _download_from(self, endpoint: str, source_url: str, music_dir: Path) -> dict:
         payload = {
@@ -465,21 +843,79 @@ class CobaltImporter:
             "audioFormat": "mp3",
             "audioBitrate": "128",
         }
-        result = self.api_requester(endpoint, payload)
-        if result.get("status") not in {"tunnel", "redirect"} or not result.get("url"):
-            error = result.get("error", {}).get("code", "No se pudo preparar el audio")
-            raise ValueError(error)
+        try:
+            result = self.api_requester(endpoint, payload)
+        except (HTTPError, URLError, ValueError) as error:
+            _tag_import_phase(error, "prepare")
+            raise
+        raw_media_url, filename_source = _parse_cobalt_prepare_response(result)
 
-        download_url = validate_source_url(str(result["url"]))
-        filename = safe_mp3_filename(result.get("filename", "Nueva canción.mp3"))
+        try:
+            downloader, download_url = self._select_downloader(raw_media_url)
+        except ValueError as error:
+            _tag_import_phase(error, "download")
+            raise
+        filename = safe_mp3_filename(filename_source)
         music_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".incoming-", dir=music_dir) as workspace:
             temporary = Path(workspace) / "audio.part"
-            total = self.stream_downloader(download_url, temporary, self.max_bytes)
+            try:
+                total = downloader(download_url, temporary, self.max_bytes)
+            except (HTTPError, URLError, ValueError) as error:
+                _tag_import_phase(error, "download")
+                raise
             if total <= 0:
-                raise ValueError("La descarga llegó vacía")
-            destination = publish_no_clobber(temporary, music_dir, filename)
+                error = ValueError("La descarga llegó vacía")
+                _tag_import_phase(error, "download")
+                raise error
+            try:
+                destination = publish_no_clobber(temporary, music_dir, filename)
+            except OSError as error:
+                _tag_import_phase(error, "publish")
+                raise
         return {"filename": destination.name, "title": destination.stem, "bytes": total}
+
+    def _select_downloader(self, raw_media_url: str):
+        if self.cobalt_internal_base is not None:
+            try:
+                validated_internal = validate_cobalt_internal_endpoint(
+                    raw_media_url, self.cobalt_internal_base
+                )
+            except ValueError:
+                validated_internal = None
+            if validated_internal is not None:
+                return self.internal_stream_downloader, validated_internal
+        return self.stream_downloader, validate_source_url(raw_media_url)
+
+
+_import_logger = logging.getLogger("elmasarrecho.import")
+
+_SAFE_IMPORT_ERROR_MESSAGES = {
+    "La descarga llegó vacía",
+    "El audio supera el límite de 30 MB",
+    "No se pudo preparar el audio",
+    "No hay instancias de descarga configuradas",
+    "No se pudo descargar el audio del servicio interno",
+    "El servicio interno de descarga no respondió correctamente",
+    "El servicio interno devolvió una respuesta inválida",
+    "La instancia Cobalt debe resolver únicamente a direcciones públicas",
+    "La URL debe resolver únicamente a direcciones públicas",
+    "Falló el servicio de descarga",
+    "Falló la descarga del audio",
+    "El endpoint interno de Cobalt no es válido",
+    "La configuración interna de Cobalt es inválida",
+    "Introduce una URL HTTPS válida",
+    "La URL debe ser pública",
+    "La URL debe resolver a una dirección pública",
+    "No se pudo publicar el archivo",
+}
+
+
+def _classify_import_error(error: Exception) -> str:
+    message = str(error)
+    if message in _SAFE_IMPORT_ERROR_MESSAGES or _SAFE_COBALT_ERROR_CODE.fullmatch(message):
+        return message
+    return "unclassified"
 
 
 class ImportManager:
@@ -521,18 +957,33 @@ class ImportManager:
     def _run(self, job_id: str, source_url: str, user_id=None):
         try:
             self._update(job_id, status="downloading")
+            destination = self.music_dir / str(user_id) if user_id is not None else self.music_dir
             try:
-                destination = self.music_dir / str(user_id) if user_id is not None else self.music_dir
                 track = self.importer.download(source_url, destination)
-                if user_id is not None and self.track_store is not None:
+            except Exception as error:
+                self._fail(job_id, user_id, getattr(error, "import_phase", "download"), error)
+                return
+            if user_id is not None and self.track_store is not None:
+                try:
                     track = self.track_store.register_track(user_id, track)
-            except Exception:
-                self._update(job_id, status="error", error="No se pudo guardar la canción")
-            else:
-                self._update(job_id, status="done", track=track)
+                except Exception as error:
+                    self._fail(job_id, user_id, "register", error)
+                    return
+            self._update(job_id, status="done", track=track)
         finally:
             with self.lock:
                 self.pending -= 1
+
+    def _fail(self, job_id: str, user_id, phase: str, error: Exception):
+        _import_logger.error(
+            "import failed job=%s user=%s phase=%s category=%s error_type=%s",
+            job_id[:8],
+            user_id,
+            phase,
+            _classify_import_error(error),
+            type(error).__name__,
+        )
+        self._update(job_id, status="error", error="No se pudo guardar la canción")
 
     def _update(self, job_id: str, **values):
         with self.lock:
