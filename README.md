@@ -82,6 +82,6 @@ docker compose exec web curl -s http://cobalt:9000/   # estado de Cobalt vía la
 docker compose port cobalt 9000                        # debe no imprimir nada: sin publicación al host
 ```
 
-**Diagnóstico de trabajos fallidos:** los logs de `web` (`docker compose logs web`) incluyen, por cada fallo de importación, un `job` (prefijo corto), `user`, `phase` (`prepare`, `download`, `publish` o `register`) y una `category` saneada — nunca la URL fuente, la URL tunnel, cookies, contraseñas ni la API key. La UI siempre muestra "No se pudo guardar la canción".
+**Diagnóstico de trabajos fallidos:** los logs de `web` (`docker compose logs web`) incluyen, por cada fallo de importación, un `job` (prefijo corto), `user`, `phase` (`prepare`, `download`, `publish` o `register`) y una `category` saneada — nunca la URL fuente, la URL tunnel, cookies, contraseñas ni la API key. La UI muestra "No se pudo guardar la canción" seguido de un motivo saneado cuando se conoce.
 
 **Rollback:** un fallo de Cobalt no requiere tocar PostgreSQL. Para revertir: restaura `docker-compose.yml`/`.env` anteriores, recrea solo `web` (`docker compose up -d --no-deps --force-recreate web`) y, si ya no se usa, detén y elimina el servicio `cobalt` y sus redes dedicadas (`docker compose rm -s -f cobalt`). No borres `postgres-data` ni `music/`.

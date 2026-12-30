@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+from functools import partial
 from pathlib import Path
 
 from app.database import PostgresStore
@@ -7,10 +8,33 @@ from app.server import (
     CobaltImporter,
     ImportManager,
     YouTubeSearcher,
+    download_cobalt_tunnel_with_curl,
     download_with_curl,
     make_server,
-    request_cobalt_with_curl,
+    request_cobalt_internal_with_curl,
+    validate_cobalt_internal_base,
 )
+
+
+def build_import_manager(
+    music_dir: Path,
+    database,
+    cobalt_internal_endpoint: str,
+) -> ImportManager:
+    cobalt_internal_endpoint = validate_cobalt_internal_base(cobalt_internal_endpoint)
+    importer = CobaltImporter(
+        cobalt_internal_endpoint,
+        api_requester=partial(
+            request_cobalt_internal_with_curl,
+            expected_base=cobalt_internal_endpoint,
+        ),
+        stream_downloader=download_with_curl,
+        cobalt_internal_base=cobalt_internal_endpoint,
+        internal_stream_downloader=partial(
+            download_cobalt_tunnel_with_curl, expected_base=cobalt_internal_endpoint
+        ),
+    )
+    return ImportManager(importer, music_dir, track_store=database)
 
 
 if __name__ == "__main__":
@@ -27,20 +51,10 @@ if __name__ == "__main__":
         password=os.environ["PGPASSWORD"],
     )
     database.migrate()
-    cobalt_endpoints = os.getenv(
-        "COBALT_ENDPOINTS",
-        os.getenv("COBALT_ENDPOINT", "https://dog.kittycat.boo/"),
-    ).split(",")
-    import_manager = ImportManager(
-        CobaltImporter(
-            cobalt_endpoints,
-            api_requester=request_cobalt_with_curl,
-            stream_downloader=download_with_curl,
-            attempts=5,
-            retry_delay=2,
-        ),
+    import_manager = build_import_manager(
         music_dir,
-        track_store=database,
+        database,
+        os.environ["COBALT_INTERNAL_ENDPOINT"],
     )
     server = make_server(
         host,
