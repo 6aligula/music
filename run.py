@@ -8,6 +8,7 @@ from app.server import (
     CobaltImporter,
     ImportManager,
     YouTubeSearcher,
+    YtDlpFallback,
     download_cobalt_tunnel_with_curl,
     download_with_curl,
     make_server,
@@ -33,6 +34,7 @@ def build_import_manager(
         internal_stream_downloader=partial(
             download_cobalt_tunnel_with_curl, expected_base=cobalt_internal_endpoint
         ),
+        fallback=YtDlpFallback(),
     )
     return ImportManager(importer, music_dir, track_store=database)
 

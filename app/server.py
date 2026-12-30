@@ -803,6 +803,70 @@ def _parse_cobalt_prepare_response(result) -> tuple[str, str]:
     return raw_url, filename_source
 
 
+_YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
+_YTDLP_ERROR_CODES = (
+    ("not a bot", "youtube.login"),
+    ("confirm your age", "content.video.age"),
+    ("private video", "content.video.private"),
+    ("in your country", "content.video.region"),
+    ("video unavailable", "content.video.unavailable"),
+    ("too many requests", "fetch.rate"),
+)
+
+
+def youtube_video_id(url: str) -> str | None:
+    """Return the video id of a YouTube URL, or None for anything else."""
+    parsed = urlsplit(url)
+    if parsed.hostname == "youtu.be":
+        video_id = parsed.path.strip("/")
+    elif parsed.hostname in _YOUTUBE_HOSTS and parsed.path == "/watch":
+        video_id = parse_qs(parsed.query).get("v", [""])[0]
+    elif parsed.hostname in _YOUTUBE_HOSTS and parsed.path.startswith("/shorts/"):
+        video_id = parsed.path.removeprefix("/shorts/").strip("/")
+    else:
+        return None
+    return video_id if re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) else None
+
+
+class YtDlpFallback:
+    """Second attempt for YouTube when Cobalt fails. Only ever receives a video id."""
+
+    def __init__(self, runner=subprocess.run, timeout: int = 300):
+        self.runner = runner
+        self.timeout = timeout
+
+    def fetch(self, video_id: str, workspace: Path, max_bytes: int) -> tuple[Path, str] | None:
+        """Return (mp3, filename source), or None when there is nothing to add to the first error."""
+        max_seconds = max_bytes * 8 // 128000
+        command = [
+            "yt-dlp", "--ignore-config", "--no-cache-dir", "--no-playlist", "--no-warnings", "--no-progress",
+            "--match-filters", f"!is_live & duration<{max_seconds}",
+            "--max-filesize", str(max_bytes),
+            "-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "128K",
+            "-o", str(workspace / "fallback.%(ext)s"),
+            "--print", "after_move:%(title)s - %(channel)s",
+            "--", f"https://www.youtube.com/watch?v={video_id}",
+        ]
+        try:
+            result = self.runner(command, capture_output=True, text=True, timeout=self.timeout)
+        except subprocess.TimeoutExpired as error:
+            raise ValueError(_AUDIO_TIMED_OUT) from error
+        except OSError:
+            return None
+        if result.returncode != 0:
+            detail = (result.stderr or "").casefold().replace("\u2019", "'")
+            for text, code in _YTDLP_ERROR_CODES:
+                if text in detail:
+                    raise ValueError(f"error.api.{code}")
+            return None
+        audio = workspace / "fallback.mp3"
+        if not audio.is_file():
+            return None
+        lines = (result.stdout or "").strip().splitlines()
+        # safe_mp3_filename quita la extensión: sin ella, un título con puntos quedaría cortado
+        return audio, f"{lines[-1].replace('/', '-') if lines else 'Nueva canción'}.mp3"
+
+
 class CobaltImporter:
     def __init__(
         self,
@@ -814,6 +878,7 @@ class CobaltImporter:
         retry_delay: float = 2,
         cobalt_internal_base: str | None = None,
         internal_stream_downloader=None,
+        fallback=None,
     ):
         if isinstance(endpoints, str):
             endpoints = [endpoints]
@@ -829,6 +894,7 @@ class CobaltImporter:
         if cobalt_internal_base is not None and internal_stream_downloader is None:
             raise ValueError("Falta un transporte interno seguro para Cobalt")
         self.internal_stream_downloader = internal_stream_downloader
+        self.fallback = fallback
 
     def download(self, source_url: str, music_dir: Path) -> dict:
         last_error = None
@@ -844,7 +910,27 @@ class CobaltImporter:
             error = ValueError("No hay instancias de descarga configuradas")
             _tag_import_phase(error, "prepare")
             raise error
+        video_id = youtube_video_id(source_url) if self.fallback is not None else None
+        if video_id is not None:
+            _import_logger.warning("cobalt failed category=%s, trying fallback", _classify_import_error(last_error))
+            track = self._download_fallback(video_id, music_dir)
+            if track is not None:
+                return track
         raise last_error
+
+    def _download_fallback(self, video_id: str, music_dir: Path) -> dict | None:
+        music_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".incoming-", dir=music_dir) as workspace:
+            fetched = self.fallback.fetch(video_id, Path(workspace), self.max_bytes)
+            if fetched is None:
+                return None
+            audio, filename_source = fetched
+            total = audio.stat().st_size
+            if total <= 0:
+                return None
+            if total > self.max_bytes:
+                raise ValueError(_AUDIO_TOO_LARGE)
+            return self._publish(audio, music_dir, safe_mp3_filename(filename_source), total)
 
     def _download_from(self, endpoint: str, source_url: str, music_dir: Path) -> dict:
         payload = {
@@ -878,11 +964,15 @@ class CobaltImporter:
                 error = ValueError("La descarga llegó vacía")
                 _tag_import_phase(error, "download")
                 raise error
-            try:
-                destination = publish_no_clobber(temporary, music_dir, filename)
-            except OSError as error:
-                _tag_import_phase(error, "publish")
-                raise
+            return self._publish(temporary, music_dir, filename, total)
+
+    @staticmethod
+    def _publish(temporary: Path, music_dir: Path, filename: str, total: int) -> dict:
+        try:
+            destination = publish_no_clobber(temporary, music_dir, filename)
+        except OSError as error:
+            _tag_import_phase(error, "publish")
+            raise
         return {"filename": destination.name, "title": destination.stem, "bytes": total}
 
     def _select_downloader(self, raw_media_url: str):
