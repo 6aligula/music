@@ -8,6 +8,7 @@ import os
 import queue
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -309,6 +310,13 @@ def safe_mp3_filename(value: str) -> str:
     if not stem:
         stem = "Nueva canción"
     return f"{stem[:180]}.mp3"
+
+
+def looks_like_mp3(head: bytes) -> bool:
+    """An ID3 tag or an MPEG layer III frame header."""
+    if head.startswith(b"ID3"):
+        return True
+    return len(head) >= 2 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0 and head[1] & 0x06 == 0x02
 
 
 def publish_no_clobber(temporary: Path, directory: Path, filename: str) -> Path:
@@ -990,6 +998,11 @@ class CobaltImporter:
 
 _import_logger = logging.getLogger("elmasarrecho.import")
 
+MAX_UPLOAD_BYTES = MAX_AUDIO_MB * 1024 * 1024
+MIN_FREE_BYTES = 1024 * 1024 * 1024
+UPLOAD_IDLE_SECONDS = 60
+_upload_slots = threading.BoundedSemaphore(2)
+
 _SAFE_IMPORT_ERROR_MESSAGES = {
     "La descarga llegó vacía",
     _AUDIO_TOO_LARGE,
@@ -1220,6 +1233,76 @@ class MusicHandler(SimpleHTTPRequestHandler):
             self.send_json(401, {"error": "Inicia sesión para continuar"})
         return user
 
+    def receive_track(self):
+        """Store an MP3 sent by its owner: POST /api/tracks?title=… with the file as the body."""
+        # The body may be left unread on errors, so the connection cannot be reused
+        self.close_connection = True
+        user = self.require_user()
+        if user is None:
+            return
+        if self.headers.get("Content-Type", "").split(";")[0].strip().casefold() != "audio/mpeg":
+            self.send_json(415, {"error": "Solo se admiten archivos MP3"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self.send_json(400, {"error": "Falta el archivo"})
+            return
+        if length > MAX_UPLOAD_BYTES:
+            self.send_json(413, {"error": _AUDIO_TOO_LARGE})
+            return
+        title = parse_qs(urlsplit(self.path).query).get("title", [""])[0]
+        # safe_mp3_filename drops the extension: without one, a title with dots would be cut
+        filename = safe_mp3_filename(title.replace("/", "-").replace("\\", "-") + ".mp3")
+        if not _upload_slots.acquire(blocking=False):
+            self.send_json(503, {"error": "Hay otras subidas en marcha. Prueba en un momento"})
+            return
+        try:
+            owner_root = self.music_dir / str(user["id"])
+            owner_root.mkdir(parents=True, exist_ok=True)
+            if shutil.disk_usage(owner_root).free < length + MIN_FREE_BYTES:
+                self.send_json(507, {"error": "No queda espacio en el servidor"})
+                return
+            self.connection.settimeout(UPLOAD_IDLE_SECONDS)
+            with tempfile.TemporaryDirectory(prefix=".incoming-", dir=owner_root) as workspace:
+                temporary = Path(workspace) / "audio.part"
+                received, problem, destination = 0, None, None
+                with temporary.open("wb") as output:
+                    while received < length:
+                        chunk = self.rfile.read(min(length - received, 256 * 1024))
+                        if not chunk:
+                            break
+                        if received == 0 and not looks_like_mp3(chunk):
+                            problem = (415, "Solo se admiten archivos MP3")
+                            break
+                        output.write(chunk)
+                        received += len(chunk)
+                if problem is None and received != length:
+                    problem = (400, "La subida se ha cortado")
+                if problem is None:
+                    destination = publish_no_clobber(temporary, owner_root, filename)
+            if problem is not None:
+                self.send_json(problem[0], {"error": problem[1]})
+                return
+            try:
+                track = self.database.register_track(
+                    user["id"], {"filename": destination.name, "title": destination.stem, "bytes": length}
+                )
+            except Exception:
+                destination.unlink(missing_ok=True)
+                raise
+        except TimeoutError:
+            return
+        except Exception as error:
+            _import_logger.error("upload failed user=%s error_type=%s", user["id"], type(error).__name__)
+            self.send_json(500, {"error": "No se pudo guardar la canción"})
+            return
+        finally:
+            _upload_slots.release()
+        self.send_json(201, {"track": track})
+
     def serve_media(self, identifier: str):
         music_root = self.music_dir.resolve()
         if self.database is not None:
@@ -1393,6 +1476,9 @@ class MusicHandler(SimpleHTTPRequestHandler):
                 self.send_json(404, {"error": "Lista o canción no encontrada"})
                 return
             self.send_json(201, {"added": True})
+            return
+        if path == "/api/tracks":
+            self.receive_track()
             return
         if path != "/api/import":
             self.send_error(404)

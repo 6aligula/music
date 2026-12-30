@@ -42,6 +42,13 @@ Los archivos se guardan en `music/<id-de-usuario>/`. Las filas de PostgreSQL con
 3. Selecciona **Añadir a pantalla de inicio**.
 4. Abre **El Más Arrecho** desde el nuevo icono.
 
+Con la sesión iniciada también se puede subir un MP3 propio, de hasta 100 MB:
+
+```text
+POST /api/tracks?title=Nombre%20de%20la%20canci%C3%B3n
+Content-Type: audio/mpeg
+```
+
 La interfaz funciona en modo independiente. Los MP3 y la API permanecen fuera de la caché del service worker.
 
 ## Despliegue
