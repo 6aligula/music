@@ -1,8 +1,8 @@
-const CACHE_NAME = 'el-mas-arrecho-shell-v8';
+const CACHE_NAME = 'el-mas-arrecho-shell-v11';
 const APP_SHELL = [
   '/',
-  '/styles.css',
-  '/app.js',
+  '/styles.css?v=11',
+  '/app.js?v=11',
   '/manifest.json',
   '/icons/icon-192.png',
   '/icons/icon-512.png',

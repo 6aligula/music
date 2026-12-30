@@ -2,16 +2,16 @@
 <html lang="es">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#551b14">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="El Más Arrecho">
+  <meta name="apple-mobile-web-app-title" content="elmasarrecho">
   <meta name="robots" content="noindex,nofollow">
-  <title>El Más Arrecho — música sin rodeos</title>
+  <title>elmasarrecho — música sin rodeos</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=11">
 </head>
 <body>
   <div class="grain" aria-hidden="true"></div>
@@ -19,9 +19,8 @@
   <main id="login-view" class="login-view" aria-labelledby="login-title">
     <section class="login-pass">
       <div class="pass-mark" aria-hidden="true">
-        <span>EL MÁS</span>
-        <strong>ARRECHO</strong>
         <i></i>
+        <strong>elmasarrecho</strong>
       </div>
       <form id="login-form" class="login-form">
         <p class="eyebrow">Acceso al archivo personal</p>
@@ -39,8 +38,9 @@
 
   <div id="app-shell" hidden>
     <header class="masthead">
-      <a class="brand" href="/" aria-label="El Más Arrecho, inicio">
-        <span>EL MÁS</span><strong>ARRECHO</strong>
+      <a class="brand" href="/" aria-label="elmasarrecho, inicio">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="16"/><path d="M10 20v-8M14 23V9M18 19v-6M22 21V11"/></svg>
+        <span class="brand-name">elmasarrecho</span>
       </a>
       <button id="profile-open" class="profile-chip" type="button">
         <span id="profile-initial">—</span>
@@ -49,13 +49,28 @@
     </header>
 
     <nav class="tabs" aria-label="Secciones">
-      <button class="tab active" type="button" data-view="library" aria-selected="true">Escuchar</button>
-      <button class="tab" type="button" data-view="search" aria-selected="false">Buscar música</button>
-      <button class="tab" type="button" data-view="playlists" aria-selected="false">Mis listas</button>
+      <button class="tab active" type="button" data-view="library" aria-selected="true">
+        <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3a9 9 0 0 0-9 9v6a3 3 0 0 0 3 3h1v-8H5v-1a7 7 0 0 1 14 0v1h-2v8h1a3 3 0 0 0 3-3v-6a9 9 0 0 0-9-9z"/></svg>
+        <span class="tab-label">Escuchar</span>
+      </button>
+      <button class="tab" type="button" data-view="search" aria-selected="false">
+        <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-4.2-4.2"/></svg>
+        <span class="tab-label">Buscar música</span>
+      </button>
+      <button class="tab" type="button" data-view="playlists" aria-selected="false">
+        <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h12M4 12h12M4 18h7"/><path d="M16 15v6l5-3z" fill="currentColor"/></svg>
+        <span class="tab-label">Mis listas</span>
+      </button>
     </nav>
 
     <main>
       <div id="library-view" class="view">
+        <div id="home-filters" class="home-filters" role="group" aria-label="Filtrar el inicio">
+          <button class="chip" type="button" data-filter="all" aria-pressed="true">Todos</button>
+          <button class="chip" type="button" data-filter="tracks" aria-pressed="false">Canciones</button>
+          <button class="chip" type="button" data-filter="lists" aria-pressed="false">Listas</button>
+        </div>
+
         <section class="hero">
           <div class="hero-copy">
             <p class="eyebrow">Archivo personal · selección sin algoritmo</p>
@@ -69,7 +84,18 @@
           </div>
         </section>
 
-        <section class="library" aria-labelledby="library-title">
+        <section id="home-lists-section" class="home-lists" aria-labelledby="home-lists-title" hidden>
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Acceso rápido</p>
+              <h2 id="home-lists-title">Tus listas</h2>
+            </div>
+          </div>
+          <p id="home-lists-empty" class="home-lists-empty" hidden>Aún no tienes listas. Crea una en «Mis listas».</p>
+          <div id="home-lists" class="home-tiles"></div>
+        </section>
+
+        <section id="library-section" class="library" aria-labelledby="library-title">
           <div class="section-head">
             <div>
               <p class="eyebrow">Tu colección</p>
@@ -128,7 +154,7 @@
         <header class="playlist-hero">
           <div>
             <p class="eyebrow">Cajas de discos · solo tuyas</p>
-            <h1 id="playlists-title">Tus<br><em>listas.</em></h1>
+            <h1 id="playlists-title" tabindex="-1">Tus<br><em>listas.</em></h1>
           </div>
           <form id="playlist-form" class="playlist-form">
             <label for="playlist-name">Nueva lista</label>
@@ -144,11 +170,30 @@
             <p class="eyebrow">Estantería</p>
             <div id="playlist-list" class="playlist-list"></div>
           </aside>
-          <section class="playlist-detail" aria-live="polite">
-            <div class="section-head">
-              <div><p class="eyebrow">Lista abierta</p><h2 id="playlist-detail-title">Elige una lista</h2></div>
-              <button id="playlist-delete" class="text-action danger" type="button" hidden>Eliminar lista</button>
+          <section class="playlist-detail">
+            <div class="detail-head">
+              <button id="playlist-back" class="back-button" type="button" aria-label="Volver a Mis listas">
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m15 5-7 7 7 7"/></svg>
+              </button>
+              <div id="playlist-cover" class="detail-cover" hidden></div>
+              <div class="detail-title">
+                <p class="eyebrow">Lista abierta</p>
+                <h2 id="playlist-detail-title">Elige una lista</h2>
+                <p id="playlist-meta" class="detail-meta" hidden></p>
+              </div>
+              <div class="detail-actions">
+                <button id="playlist-delete" class="text-action danger" type="button" hidden>Eliminar lista</button>
+                <button id="playlist-shuffle" class="detail-action" type="button" aria-label="Reproducir esta lista en orden aleatorio" hidden>
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
+                  <span>Aleatorio</span>
+                </button>
+                <button id="playlist-play" class="big-play" type="button" data-state="paused" aria-label="Reproducir lista" hidden>
+                  <svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 5v14l11-7z"/></svg>
+                  <svg class="icon-pause" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>
+                </button>
+              </div>
             </div>
+            <p id="playlist-detail-status" class="form-message detail-status" role="status" hidden></p>
             <p id="playlist-empty" class="search-empty">Elige una lista de la estantería.</p>
             <ol id="playlist-tracks" class="tracks"></ol>
           </section>
@@ -162,20 +207,83 @@
         <button id="toggle" class="play" type="button" aria-label="Reproducir">▶</button>
         <button id="next" class="skip" type="button" aria-label="Canción siguiente">▶▶</button>
       </div>
-      <div class="now"><span>Ahora suena</span><strong id="now-title">—</strong></div>
+      <button id="now-open" class="now" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="full-player" aria-label="Abrir reproductor completo">
+        <span id="now-art" class="art now-art" aria-hidden="true"></span>
+        <span class="now-copy"><span class="now-label">Ahora suena</span><strong id="now-title">—</strong></span>
+      </button>
       <span id="current">0:00</span>
       <input id="progress" type="range" min="0" max="100" value="0" aria-label="Progreso de reproducción">
       <span id="duration">0:00</span>
       <label class="volume">VOL <input id="volume" type="range" min="0" max="1" step="0.05" value="0.85" aria-label="Volumen"></label>
+      <p id="player-status" class="player-status" role="status" hidden></p>
       <audio id="audio" preload="metadata"></audio>
     </footer>
+
+    <section id="full-player" class="full-player" role="dialog" aria-modal="true" aria-labelledby="full-title" hidden>
+      <div class="full-sheet">
+        <header class="full-top">
+          <button id="full-close" class="full-close" type="button" aria-label="Cerrar reproductor completo">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <p class="full-context">Ahora suena</p>
+        </header>
+        <div id="full-art" class="art art-large" aria-hidden="true"></div>
+        <div class="full-info">
+          <div class="full-copy">
+            <h2 id="full-title" class="full-title">—</h2>
+            <p id="full-subtitle" class="full-subtitle"></p>
+          </div>
+          <button id="full-add" class="full-add" type="button" aria-label="Añadir esta canción a una lista">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+        <div class="full-progress-block">
+          <input id="full-progress" type="range" min="0" max="100" step="1" value="0" aria-label="Progreso de reproducción">
+          <div class="full-times"><span id="full-current">0:00</span><span id="full-remaining">--:--</span></div>
+        </div>
+        <div class="full-controls" role="group" aria-label="Controles de reproducción">
+          <button id="full-previous" class="full-skip" type="button" aria-label="Canción anterior">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 5v14M19 5v14l-10-7z"/></svg>
+          </button>
+          <button id="full-toggle" class="full-play" type="button" data-state="paused" aria-label="Reproducir">
+            <svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 5v14l11-7z"/></svg>
+            <svg class="icon-pause" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>
+          </button>
+          <button id="full-next" class="full-skip" type="button" aria-label="Canción siguiente">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M17 5v14M5 5v14l10-7z"/></svg>
+          </button>
+        </div>
+        <p id="full-status" class="full-status" role="status" hidden></p>
+        <label id="full-volume-row" class="full-volume-row">
+          <span>Volumen</span>
+          <input id="full-volume" type="range" min="0" max="1" step="0.05" value="0.85" aria-label="Volumen">
+        </label>
+        <div class="full-queue">
+          <h3 id="full-up-next-title">A continuación</h3>
+          <p id="full-up-next-empty" class="full-queue-empty" hidden>No hay más canciones en esta cola.</p>
+          <ol id="full-up-next" class="full-up-next" aria-labelledby="full-up-next-title"></ol>
+        </div>
+      </div>
+    </section>
   </div>
 
   <dialog id="add-dialog" class="paper-dialog">
     <form method="dialog" class="dialog-close"><button aria-label="Cerrar">×</button></form>
     <p class="eyebrow">Guardar en una lista</p>
     <h2 id="add-dialog-title">Elige destino</h2>
+    <p id="add-dialog-status" class="form-message" role="status" hidden></p>
     <div id="add-dialog-lists" class="dialog-list"></div>
+  </dialog>
+
+  <dialog id="track-dialog" class="paper-dialog" aria-labelledby="track-dialog-title">
+    <form method="dialog" class="dialog-close"><button aria-label="Cerrar">×</button></form>
+    <p class="eyebrow">Acciones de la canción</p>
+    <h2 id="track-dialog-title">—</h2>
+    <div class="dialog-list">
+      <button id="track-dialog-play" type="button">Reproducir</button>
+      <button id="track-dialog-add" type="button">Añadir a una lista</button>
+      <button id="track-dialog-remove" class="danger" type="button" hidden>Quitar de esta lista</button>
+    </div>
   </dialog>
 
   <dialog id="profile-dialog" class="paper-dialog profile-dialog">
@@ -202,6 +310,6 @@
     <button id="logout" class="logout" type="button">Cerrar sesión</button>
   </dialog>
 
-  <script src="/app.js"></script>
+  <script src="/app.js?v=11"></script>
 </body>
 </html>

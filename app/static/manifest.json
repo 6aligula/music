@@ -1,14 +1,14 @@
 {
-  "name": "El Más Arrecho",
-  "short_name": "El Más Arrecho",
+  "name": "elmasarrecho",
+  "short_name": "elmasarrecho",
   "description": "Tu colección personal de música, sin anuncios ni algoritmo.",
   "lang": "es",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#241915",
-  "theme_color": "#551b14",
+  "background_color": "#000000",
+  "theme_color": "#000000",
   "icons": [
     {
       "src": "/icons/icon-192.png",

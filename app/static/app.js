@@ -9,14 +9,49 @@ const record = document.querySelector('#record');
 const searchForm = document.querySelector('#search-form');
 const searchSubmit = document.querySelector('#search-submit');
 const searchStatus = document.querySelector('#search-status');
+const playerStatus = document.querySelector('#player-status');
+const fullStatus = document.querySelector('#full-status');
 const searchResults = document.querySelector('#search-results');
 const searchEmpty = document.querySelector('#search-empty');
 const preview = document.querySelector('#preview');
 const previewFrame = document.querySelector('#preview-frame');
 const loginView = document.querySelector('#login-view');
 const appShell = document.querySelector('#app-shell');
+const appMain = appShell.querySelector(':scope > main');
 const addDialog = document.querySelector('#add-dialog');
+const addDialogStatus = document.querySelector('#add-dialog-status');
 const profileDialog = document.querySelector('#profile-dialog');
+const nowOpen = document.querySelector('#now-open');
+const nowArt = document.querySelector('#now-art');
+const fullPlayer = document.querySelector('#full-player');
+const fullClose = document.querySelector('#full-close');
+const fullArt = document.querySelector('#full-art');
+const fullTitle = document.querySelector('#full-title');
+const fullSubtitle = document.querySelector('#full-subtitle');
+const fullAdd = document.querySelector('#full-add');
+const fullProgress = document.querySelector('#full-progress');
+const fullCurrent = document.querySelector('#full-current');
+const fullRemaining = document.querySelector('#full-remaining');
+const fullPrevious = document.querySelector('#full-previous');
+const fullToggle = document.querySelector('#full-toggle');
+const fullNext = document.querySelector('#full-next');
+const fullVolumeRow = document.querySelector('#full-volume-row');
+const fullVolume = document.querySelector('#full-volume');
+const fullUpNext = document.querySelector('#full-up-next');
+const fullUpNextEmpty = document.querySelector('#full-up-next-empty');
+const playlistsView = document.querySelector('#playlists-view');
+const playlistDetailStatus = document.querySelector('#playlist-detail-status');
+const playlistBack = document.querySelector('#playlist-back');
+const playlistCover = document.querySelector('#playlist-cover');
+const playlistMeta = document.querySelector('#playlist-meta');
+const playlistPlay = document.querySelector('#playlist-play');
+const playlistShuffle = document.querySelector('#playlist-shuffle');
+const mobileQuery = window.matchMedia('(max-width: 760px)');
+const trackDialog = document.querySelector('#track-dialog');
+const trackDialogTitle = document.querySelector('#track-dialog-title');
+const trackDialogPlay = document.querySelector('#track-dialog-play');
+const trackDialogAdd = document.querySelector('#track-dialog-add');
+const trackDialogRemove = document.querySelector('#track-dialog-remove');
 
 let currentUser = null;
 let sessionGeneration = 0;
@@ -35,14 +70,95 @@ let playbackTracks = [];
 let playbackButtons = [];
 let activeButton = null;
 let activeIndex = -1;
+let playbackSource = '';
+let playbackListId = null;
+let currentDetached = false;
+let homeFilter = 'all';
+let fullPlayerOpener = null;
+let volumeSupported = true;
 let playlists = [];
 let selectedPlaylist = null;
+let detailTracks = [];
+let detailButtons = [];
 let pendingTrack = null;
+let trackMenu = null;
 const identityEventKey = 'elmasarrecho-identity-event';
 
 const formatTime = seconds => Number.isFinite(seconds)
   ? `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
   : '0:00';
+
+const formatRemaining = (current, duration) => (
+  Number.isFinite(duration) && duration > 0
+    ? `-${formatTime(Math.max(0, duration - current))}`
+    : '--:--'
+);
+
+const pluralTracks = count => `${count} ${count === 1 ? 'pista' : 'pistas'}`;
+
+const formatPlaylistMeta = (count, bytes) => (
+  count ? `${pluralTracks(count)} · ${(bytes / 1048576).toFixed(1)} MB` : pluralTracks(count)
+);
+
+const homeVisibility = filter => ({ lists: filter !== 'tracks', tracks: filter !== 'lists' });
+
+const hashText = text => {
+  let hash = 0;
+  for (const character of String(text)) hash = (hash * 31 + character.codePointAt(0)) >>> 0;
+  return hash;
+};
+
+function applyArt(element, seed, letter = '') {
+  const hash = hashText(seed);
+  element.style.setProperty('--art-hue', String(68 + (hash % 44)));
+  element.style.setProperty('--art-sat', `${16 + ((hash >> 8) % 20)}%`);
+  element.style.setProperty('--art-tilt', `${(hash >> 4) % 360}deg`);
+  element.textContent = letter ? Array.from(String(letter))[0].toUpperCase() : '';
+}
+
+function reconcileQueue(queue, index, detached, fresh) {
+  const byId = new Map(fresh.map(track => [track.id, track]));
+  const position = detached ? index + 0.5 : index;
+  const kept = [];
+  let before = 0;
+  let current = -1;
+  queue.forEach((track, at) => {
+    const match = byId.get(track.id);
+    if (!match) return;
+    if (!detached && at === index) current = kept.length;
+    if (at < position) before += 1;
+    kept.push(match);
+  });
+  const known = new Set(kept.map(track => track.id));
+  fresh.forEach(track => { if (!known.has(track.id)) kept.push(track); });
+  if (current >= 0) return { queue: kept, index: current, detached: false };
+  return { queue: kept, index: before - 1, detached: true };
+}
+
+function shuffledOrder(length, random = Math.random) {
+  const order = Array.from({ length }, (_, index) => index);
+  for (let index = length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(random() * (index + 1));
+    [order[index], order[swap]] = [order[swap], order[index]];
+  }
+  return order;
+}
+
+function makeArt(seed, letter = '') {
+  const art = document.createElement('span');
+  art.className = 'art';
+  art.setAttribute('aria-hidden', 'true');
+  applyArt(art, seed, letter);
+  return art;
+}
+
+function makeCollage(seeds, letters = false) {
+  const collage = document.createElement('span');
+  collage.className = 'collage';
+  collage.setAttribute('aria-hidden', 'true');
+  seeds.slice(0, 4).forEach(seed => collage.append(makeArt(seed, letters ? seed : '')));
+  return collage;
+}
 
 const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
@@ -119,6 +235,10 @@ function reportAsync(operation, element = document.querySelector('#playlist-mess
   });
 }
 
+function reportDetail(operation) {
+  reportAsync(operation, playlistDetailStatus);
+}
+
 function setAccountControlsDisabled(disabled) {
   accountBusy = disabled;
   ['#profile-open', '#profile-submit', '#password-submit', '#logout'].forEach(selector => {
@@ -143,15 +263,25 @@ function showLogin() {
   playbackButtons = [];
   activeButton = null;
   activeIndex = -1;
+  playbackSource = '';
+  playbackListId = null;
+  currentDetached = false;
+  homeFilter = 'all';
   playlists = [];
   selectedPlaylist = null;
+  detailTracks = [];
+  detailButtons = [];
   pendingTrack = null;
   setAccountControlsDisabled(false);
   document.querySelector('#tracks').replaceChildren();
   document.querySelector('#playlist-tracks').replaceChildren();
   document.querySelector('#playlist-list').replaceChildren();
+  document.querySelector('#home-lists').replaceChildren();
+  applyHomeFilter();
   document.querySelector('#playlist-detail-title').textContent = 'Elige una lista';
-  document.querySelector('#playlist-delete').hidden = true;
+  setMessage(playlistDetailStatus, '');
+  setDetailChrome(false);
+  playlistsView.classList.remove('detail-open');
   searchResults.replaceChildren();
   document.querySelector('#result-count').textContent = '0';
   appShell.hidden = true;
@@ -159,9 +289,14 @@ function showLogin() {
   audio.pause();
   audio.removeAttribute('src');
   player.hidden = true;
+  setPlayerStatus('');
+  nowOpen.setAttribute('aria-label', 'Abrir reproductor completo');
+  closeFullPlayer();
+  fullUpNext.replaceChildren();
   stopPreview();
   if (profileDialog.open) profileDialog.close();
   if (addDialog.open) addDialog.close();
+  if (trackDialog.open) trackDialog.close();
   document.querySelector('#login-email').focus();
 }
 
@@ -204,26 +339,80 @@ function switchView(name) {
     tab.setAttribute('aria-selected', String(active));
   });
   if (name === 'playlists') reportAsync(loadPlaylists());
+  appMain?.scrollTo({ top: 0, behavior: 'smooth' });
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 document.querySelectorAll('.tab').forEach(tab => {
-  tab.addEventListener('click', () => switchView(tab.dataset.view));
+  tab.addEventListener('click', () => {
+    if (tab.dataset.view === 'playlists' && isPlaylistDetailScreen()) {
+      closePlaylistDetail();
+      return;
+    }
+    switchView(tab.dataset.view);
+  });
 });
+
+function applyHomeFilter() {
+  const show = homeVisibility(homeFilter);
+  document.querySelectorAll('.chip').forEach(chip => {
+    chip.setAttribute('aria-pressed', String(chip.dataset.filter === homeFilter));
+  });
+  document.querySelector('#home-lists-section').hidden = !show.lists || (homeFilter === 'all' && !playlists.length);
+  document.querySelector('#home-lists-empty').hidden = playlists.length !== 0;
+  document.querySelector('#library-section').hidden = !show.tracks;
+}
+
+document.querySelectorAll('.chip').forEach(chip => {
+  chip.addEventListener('click', () => {
+    homeFilter = chip.dataset.filter;
+    applyHomeFilter();
+  });
+});
+
+function openPlaylistFromHome(playlist) {
+  switchView('playlists');
+  reportDetail(openPlaylist(playlist));
+}
+
+function renderHomeLists() {
+  const grid = document.querySelector('#home-lists');
+  grid.replaceChildren();
+  playlists.forEach(playlist => {
+    const tile = document.createElement('button');
+    tile.type = 'button';
+    tile.className = 'home-tile';
+    tile.setAttribute('aria-label', `Abrir la lista ${playlist.name}, ${pluralTracks(playlist.track_count)}`);
+    const name = document.createElement('strong');
+    name.textContent = playlist.name;
+    tile.append(makeCollage([0, 1, 2, 3].map(slot => `${playlist.name}:${slot}`)), name);
+    tile.addEventListener('click', () => openPlaylistFromHome(playlist));
+    grid.append(tile);
+  });
+  applyHomeFilter();
+}
 
 function syncPlaying() {
   const playing = !audio.paused;
   toggle.textContent = playing ? 'Ⅱ' : '▶';
   toggle.setAttribute('aria-label', playing ? 'Pausar' : 'Reproducir');
+  fullToggle.dataset.state = playing ? 'playing' : 'paused';
+  fullToggle.setAttribute('aria-label', playing ? 'Pausar' : 'Reproducir');
+  syncPlaylistPlay();
   record.classList.toggle('spinning', playing);
-  if (activeButton) activeButton.textContent = playing ? 'Ⅱ' : '▶';
+  if (activeButton) setRowState(activeButton, playing);
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
+}
+
+function setPlayerStatus(message) {
+  setMessage(playerStatus, message, 'error');
+  setMessage(fullStatus, message, 'error');
 }
 
 function playAudio() {
   return audio.play().catch(() => {
     syncPlaying();
-    setMessage(searchStatus, 'No se pudo iniciar la reproducción.', 'error');
+    setPlayerStatus('No se pudo iniciar la reproducción.');
   });
 }
 
@@ -237,33 +426,189 @@ function syncMediaMetadata(track) {
   }
 }
 
-function playTrack(track, button, index, queue, buttons) {
+function setRowState(button, playing) {
+  const glyph = button.querySelector('.track-glyph');
+  if (glyph) glyph.textContent = playing ? 'Ⅱ' : '▶';
+}
+
+function playTrack(track, button, index, queue, buttons, source = playbackSource, listId = playbackListId) {
   if (activeButton === button) {
     audio.paused ? playAudio() : audio.pause();
     return;
   }
   if (activeButton) {
-    activeButton.textContent = '▶';
+    setRowState(activeButton, false);
     activeButton.closest('.track')?.classList.remove('active');
   }
   playbackTracks = queue;
   playbackButtons = buttons;
+  playbackSource = source;
+  playbackListId = listId;
+  currentDetached = false;
+  setPlayerStatus('');
   activeIndex = index;
   activeButton = button;
   button.closest('.track')?.classList.add('active');
   audio.src = track.url;
-  document.querySelector('#now-title').textContent = track.title;
+  updateNowPlaying();
   syncMediaMetadata(track);
   player.hidden = false;
   playAudio();
 }
 
+function reconcilePlayback(tracks, buttons) {
+  const result = reconcileQueue(playbackTracks, activeIndex, currentDetached, tracks);
+  const buttonById = new Map(tracks.map((track, index) => [track.id, buttons[index]]));
+  playbackTracks = result.queue;
+  playbackButtons = result.queue.map(track => buttonById.get(track.id));
+  activeIndex = result.index;
+  currentDetached = result.detached;
+  activeButton = currentDetached ? null : playbackButtons[activeIndex];
+  if (activeButton) {
+    activeButton.closest('.track')?.classList.add('active');
+    setRowState(activeButton, !audio.paused);
+  }
+  updateNowPlaying();
+}
+
 function playRelative(offset) {
   if (!playbackTracks.length) return;
-  const target = activeIndex < 0
-    ? (offset > 0 ? 0 : playbackTracks.length - 1)
-    : (activeIndex + offset + playbackTracks.length) % playbackTracks.length;
+  if (!currentDetached && playbackTracks.length === 1 && activeIndex === 0) {
+    audio.currentTime = 0;
+    playAudio();
+    return;
+  }
+  const length = playbackTracks.length;
+  let target;
+  if (currentDetached) target = offset > 0 ? (activeIndex + 1) % length : (activeIndex + length) % length;
+  else if (activeIndex < 0) target = offset > 0 ? 0 : length - 1;
+  else target = (activeIndex + offset + length) % length;
   playTrack(playbackTracks[target], playbackButtons[target], target, playbackTracks, playbackButtons);
+}
+
+function updateNowPlaying() {
+  const track = playbackTracks[activeIndex];
+  if (currentDetached) {
+    fullAdd.disabled = true;
+    fullSubtitle.textContent = `${playbackSource || 'Tu colección'} · quitada de la lista`;
+    syncProgress();
+    renderUpNext();
+    return;
+  }
+  if (!track) return;
+  fullAdd.disabled = false;
+  document.querySelector('#now-title').textContent = track.title;
+  nowOpen.setAttribute('aria-label', `Abrir reproductor completo: ${track.title}`);
+  applyArt(nowArt, track.title, track.title);
+  fullTitle.textContent = track.title;
+  fullSubtitle.textContent = `${playbackSource || 'Tu colección'} · ${activeIndex + 1} de ${playbackTracks.length}`;
+  applyArt(fullArt, track.title, track.title);
+  syncProgress();
+  renderUpNext();
+}
+
+function renderUpNext() {
+  fullUpNext.replaceChildren();
+  const upcoming = Math.min(currentDetached ? playbackTracks.length : playbackTracks.length - 1, 10);
+  fullUpNextEmpty.hidden = upcoming > 0;
+  for (let step = 1; step <= upcoming; step += 1) {
+    const index = (activeIndex + step) % playbackTracks.length;
+    const queued = playbackTracks[index];
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'up-next-item';
+    button.setAttribute('aria-label', `Reproducir ${queued.title}`);
+    const title = document.createElement('span');
+    title.className = 'up-next-title';
+    title.textContent = queued.title;
+    button.append(makeArt(queued.title, queued.title), title);
+    button.addEventListener('click', () => {
+      playTrack(queued, playbackButtons[index], index, playbackTracks, playbackButtons);
+      fullToggle.focus();
+    });
+    item.append(button);
+    fullUpNext.append(item);
+  }
+}
+
+function syncProgress() {
+  const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
+  const ratio = duration ? (audio.currentTime / duration) * 100 : 0;
+  const spoken = `${formatTime(audio.currentTime)} de ${duration ? formatTime(duration) : 'duración desconocida'}`;
+  document.querySelector('#current').textContent = formatTime(audio.currentTime);
+  document.querySelector('#duration').textContent = formatTime(audio.duration);
+  fullCurrent.textContent = formatTime(audio.currentTime);
+  fullRemaining.textContent = formatRemaining(audio.currentTime, audio.duration);
+  progress.value = ratio;
+  fullProgress.value = ratio;
+  progress.setAttribute('aria-valuetext', spoken);
+  fullProgress.setAttribute('aria-valuetext', spoken);
+}
+
+function seekFrom(slider) {
+  if (Number.isFinite(audio.duration) && audio.duration > 0) {
+    audio.currentTime = (slider.value / 100) * audio.duration;
+  }
+}
+
+function setShellInert(inert) {
+  document.querySelectorAll('.masthead, .tabs, #app-shell > main, #player').forEach(element => {
+    element.inert = inert;
+  });
+}
+
+function openFullPlayer() {
+  if (player.hidden || (!currentDetached && !playbackTracks[activeIndex])) return;
+  fullPlayerOpener = document.activeElement;
+  updateNowPlaying();
+  setShellInert(true);
+  fullPlayer.hidden = false;
+  document.body.classList.add('full-open');
+  nowOpen.setAttribute('aria-expanded', 'true');
+  fullClose.focus();
+}
+
+function canFocus(element) {
+  return element instanceof HTMLElement
+    && element !== document.body
+    && element.isConnected
+    && !element.disabled
+    && !element.closest('[hidden], [inert]')
+    && element.getClientRects().length > 0;
+}
+
+function closeFullPlayer() {
+  if (fullPlayer.hidden) return;
+  fullPlayer.hidden = true;
+  setShellInert(false);
+  document.body.classList.remove('full-open');
+  nowOpen.setAttribute('aria-expanded', 'false');
+  const target = canFocus(fullPlayerOpener) ? fullPlayerOpener : nowOpen;
+  fullPlayerOpener = null;
+  if (!player.hidden) target.focus();
+}
+
+function trapFullPlayerFocus(event) {
+  const focusable = Array.from(fullPlayer.querySelectorAll('button, input')).filter(element => !element.disabled && element.offsetParent !== null);
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+function openTrackMenu(menu) {
+  trackMenu = menu;
+  trackDialogTitle.textContent = menu.track.title;
+  trackDialogPlay.textContent = menu.isPlaying() ? 'Pausar' : 'Reproducir';
+  trackDialogRemove.hidden = !menu.remove;
+  trackDialog.showModal();
 }
 
 function makeTrackRow(track, index, queue, buttons, options = {}) {
@@ -272,26 +617,34 @@ function makeTrackRow(track, index, queue, buttons, options = {}) {
   const play = document.createElement('button');
   play.type = 'button';
   play.className = 'track-play';
-  play.textContent = '▶';
   play.setAttribute('aria-label', `Reproducir ${track.title}`);
+  const glyph = document.createElement('span');
+  glyph.className = 'track-glyph';
+  glyph.setAttribute('aria-hidden', 'true');
+  glyph.textContent = '▶';
+  play.append(makeArt(track.title, track.title), glyph);
   buttons.push(play);
-  play.addEventListener('click', () => playTrack(track, play, index, queue, buttons));
+  play.addEventListener('click', () => playTrack(track, play, index, queue, buttons, options.source, options.playlistId ?? null));
 
+  const copy = document.createElement('div');
+  copy.className = 'track-copy';
   const title = document.createElement('span');
   title.className = 'track-title';
-  title.textContent = `${String(index + 1).padStart(2, '0')} — ${track.title}`;
-  const size = document.createElement('span');
-  size.className = 'track-size';
-  size.textContent = `${(track.bytes / 1048576).toFixed(1)} MB`;
+  title.textContent = track.title;
+  const meta = document.createElement('span');
+  meta.className = 'track-meta';
+  meta.textContent = `${(track.bytes / 1048576).toFixed(1)} MB`;
+  copy.append(title, meta);
   const actions = document.createElement('div');
   actions.className = 'track-actions';
+  let removeFromList = null;
 
   if (options.removable) {
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'list-action danger';
     remove.textContent = 'Quitar';
-    remove.addEventListener('click', () => reportAsync((async () => {
+    remove.addEventListener('click', () => reportDetail((async () => {
       if (remove.disabled) return;
       remove.disabled = true;
       const context = captureSession();
@@ -307,6 +660,7 @@ function makeTrackRow(track, index, queue, buttons, options = {}) {
       }
     })()));
     actions.append(remove);
+    removeFromList = () => remove.click();
   } else {
     const add = document.createElement('button');
     add.type = 'button';
@@ -317,8 +671,28 @@ function makeTrackRow(track, index, queue, buttons, options = {}) {
     actions.append(add);
   }
 
-  row.append(play, title, size, actions);
-  row.addEventListener('dblclick', () => playTrack(track, play, index, queue, buttons));
+  const more = document.createElement('button');
+  more.type = 'button';
+  more.className = 'track-more';
+  more.setAttribute('aria-label', `Más acciones para ${track.title}`);
+  more.setAttribute('aria-haspopup', 'dialog');
+  more.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
+  more.addEventListener('click', () => openTrackMenu({
+    track,
+    isPlaying: () => activeButton === play && !audio.paused,
+    play: () => play.click(),
+    add: () => reportAsync(openAddDialog(track)),
+    remove: removeFromList,
+  }));
+
+  row.append(play, copy, actions, more);
+  row.addEventListener('click', event => {
+    if (mobileQuery.matches && !event.target.closest('button')) play.click();
+  });
+  row.addEventListener('dblclick', event => {
+    if (mobileQuery.matches || event.target.closest('button')) return;
+    playTrack(track, play, index, queue, buttons, options.source, options.playlistId ?? null);
+  });
   return row;
 }
 
@@ -335,7 +709,7 @@ async function loadTracks() {
   list.replaceChildren();
   const buttons = [];
   libraryTracks.forEach((track, index) => {
-    list.append(makeTrackRow(track, index, libraryTracks, buttons));
+    list.append(makeTrackRow(track, index, libraryTracks, buttons, { source: 'Temas guardados' }));
   });
 }
 
@@ -469,6 +843,7 @@ async function loadPlaylists() {
   const payload = await authenticatedJson('/api/playlists');
   if (generation !== sessionGeneration || currentUser?.id !== userId || requestId !== playlistsRequest) return false;
   playlists = payload.playlists;
+  renderHomeLists();
   const list = document.querySelector('#playlist-list');
   list.replaceChildren();
   if (!playlists.length) {
@@ -486,32 +861,127 @@ async function loadPlaylists() {
     const name = document.createElement('strong');
     name.textContent = playlist.name;
     const count = document.createElement('span');
-    count.textContent = `${playlist.track_count} pistas`;
+    count.textContent = pluralTracks(playlist.track_count);
     button.append(name, count);
-    button.addEventListener('click', () => reportAsync(openPlaylist(playlist)));
+    button.addEventListener('click', () => reportDetail(openPlaylist(playlist)));
     list.append(button);
   });
   return true;
+}
+
+function setDetailChrome(visible) {
+  [playlistCover, playlistMeta, playlistPlay, playlistShuffle, document.querySelector('#playlist-delete')].forEach(element => {
+    element.hidden = !visible;
+  });
+  if (!visible) {
+    playlistCover.replaceChildren();
+    playlistMeta.textContent = '';
+  }
+}
+
+function renderPlaylistCover(playlist, tracks) {
+  const seeds = tracks.length
+    ? Array.from({ length: 4 }, (_, slot) => tracks[slot % tracks.length].title)
+    : [0, 1, 2, 3].map(slot => `${playlist.name}:${slot}`);
+  playlistCover.replaceChildren(makeCollage(seeds, tracks.length > 0));
+  playlistsView.style.setProperty('--detail-hue', String(68 + (hashText(playlist.name) % 44)));
+}
+
+function syncPlaylistPlay() {
+  const playing = !audio.paused && detailButtons.includes(activeButton);
+  playlistPlay.dataset.state = playing ? 'playing' : 'paused';
+  playlistPlay.setAttribute('aria-label', playing ? 'Pausar lista' : 'Reproducir lista');
+}
+
+function playPlaylist(shuffle) {
+  if (!selectedPlaylist || !detailTracks.length || playlistPlay.disabled) return;
+  if (!shuffle && detailButtons.includes(activeButton)) {
+    audio.paused ? playAudio() : audio.pause();
+    return;
+  }
+  const order = shuffle ? shuffledOrder(detailTracks.length) : detailTracks.map((_, index) => index);
+  const queue = order.map(index => detailTracks[index]);
+  const buttons = order.map(index => detailButtons[index]);
+  if (activeButton === buttons[0]) activeButton = null;
+  playTrack(queue[0], buttons[0], 0, queue, buttons, selectedPlaylist.name, selectedPlaylist.id);
+}
+
+function isPlaylistDetailScreen() {
+  return mobileQuery.matches && !playlistsView.hidden && playlistsView.classList.contains('detail-open');
+}
+
+function closePlaylistDetail() {
+  playlistRequest += 1;
+  selectedPlaylist = null;
+  detailTracks = [];
+  detailButtons = [];
+  document.querySelector('#playlist-detail-title').textContent = 'Elige una lista';
+  setMessage(playlistDetailStatus, '');
+  setDetailChrome(false);
+  document.querySelector('#playlist-tracks').replaceChildren();
+  document.querySelector('#playlist-empty').hidden = false;
+  document.querySelector('#playlist-empty').textContent = 'Elige una lista de la estantería.';
+  playlistsView.classList.remove('detail-open');
+  window.scrollTo({ top: 0 });
+  document.querySelector('#playlists-title').focus({ preventScroll: true });
+  reportAsync(loadPlaylists());
 }
 
 async function openPlaylist(playlist) {
   const generation = sessionGeneration;
   const userId = currentUser?.id;
   const requestId = ++playlistRequest;
+  const fresh = selectedPlaylist?.id !== playlist.id || !playlistsView.classList.contains('detail-open');
+  const scrollTop = appMain?.scrollTop || 0;
+  const pageTop = window.scrollY;
   selectedPlaylist = playlist;
+  detailTracks = [];
+  detailButtons = [];
+  document.querySelector('#playlist-tracks').replaceChildren();
+  const empty = document.querySelector('#playlist-empty');
+  empty.hidden = false;
+  empty.textContent = 'Cargando lista…';
+  playlistPlay.disabled = true;
+  playlistShuffle.disabled = true;
+  setMessage(playlistDetailStatus, '');
   document.querySelector('#playlist-detail-title').textContent = playlist.name;
-  document.querySelector('#playlist-delete').hidden = false;
-  const payload = await authenticatedJson(`/api/playlists/${playlist.id}/tracks`);
+  setDetailChrome(true);
+  renderPlaylistCover(playlist, []);
+  playlistMeta.textContent = pluralTracks(playlist.track_count);
+  syncPlaylistPlay();
+  playlistsView.classList.add('detail-open');
+  if (fresh) window.scrollTo({ top: 0 });
+  if (fresh && mobileQuery.matches) playlistBack.focus({ preventScroll: true });
+  let payload;
+  try {
+    payload = await authenticatedJson(`/api/playlists/${playlist.id}/tracks`);
+  } catch (error) {
+    if (generation !== sessionGeneration || requestId !== playlistRequest) return;
+    empty.textContent = 'No se pudo cargar esta lista.';
+    throw error;
+  }
   if (generation !== sessionGeneration || currentUser?.id !== userId || requestId !== playlistRequest || selectedPlaylist?.id !== playlist.id) return;
   const list = document.querySelector('#playlist-tracks');
   list.replaceChildren();
-  document.querySelector('#playlist-empty').hidden = payload.count !== 0;
-  document.querySelector('#playlist-empty').textContent = 'Esta lista está vacía. Añade canciones desde Escuchar.';
+  empty.hidden = payload.count !== 0;
+  empty.textContent = 'Esta lista está vacía. Añade canciones desde Escuchar.';
   const buttons = [];
   payload.tracks.forEach((track, index) => {
-    list.append(makeTrackRow(track, index, payload.tracks, buttons, { removable: true, playlistId: playlist.id }));
+    list.append(makeTrackRow(track, index, payload.tracks, buttons, { removable: true, playlistId: playlist.id, source: playlist.name }));
   });
-  reportAsync(loadPlaylists());
+  detailTracks = payload.tracks;
+  detailButtons = buttons;
+  if (playbackListId === playlist.id) reconcilePlayback(payload.tracks, buttons);
+  renderPlaylistCover(playlist, payload.tracks);
+  playlistMeta.textContent = formatPlaylistMeta(payload.count, payload.tracks.reduce((total, track) => total + track.bytes, 0));
+  playlistPlay.disabled = payload.count === 0;
+  playlistShuffle.disabled = payload.count === 0;
+  if (!fresh) {
+    appMain?.scrollTo({ top: scrollTop });
+    window.scrollTo({ top: pageTop });
+  }
+  syncPlaylistPlay();
+  reportDetail(loadPlaylists());
 }
 
 document.querySelector('#playlist-form').addEventListener('submit', async event => {
@@ -522,6 +992,7 @@ document.querySelector('#playlist-form').addEventListener('submit', async event 
   const mutationId = ++playlistMutationRequest;
   const selectionVersion = playlistRequest;
   const input = document.querySelector('#playlist-name');
+  let openingDetail = false;
   submit.disabled = true;
   try {
     const payload = await authenticatedJson('/api/playlists', {
@@ -535,10 +1006,11 @@ document.querySelector('#playlist-form').addEventListener('submit', async event 
     const loaded = await loadPlaylists();
     if (!loaded || !isSessionCurrent(context) || mutationId !== playlistMutationRequest) return;
     if (selectionVersion !== playlistRequest) return;
+    openingDetail = true;
     await openPlaylist(payload.playlist);
   } catch (error) {
     if (!isSessionCurrent(context) || mutationId !== playlistMutationRequest) return;
-    setMessage(document.querySelector('#playlist-message'), error.message, 'error');
+    setMessage(openingDetail ? playlistDetailStatus : document.querySelector('#playlist-message'), error.message, 'error');
   } finally {
     if (isSessionCurrent(context) && mutationId === playlistMutationRequest) submit.disabled = false;
   }
@@ -551,9 +1023,25 @@ async function openAddDialog(track) {
   document.querySelector('#add-dialog-title').textContent = track.title;
   const list = document.querySelector('#add-dialog-lists');
   list.replaceChildren();
-  const loaded = await loadPlaylists();
-  if (!loaded || !isSessionCurrent(context) || dialogId !== addDialogRequest) return;
+  setMessage(addDialogStatus, 'Cargando tus listas…', 'working');
+  if (!addDialog.open) addDialog.showModal();
+  let loaded = false;
+  try {
+    for (let attempt = 0; attempt < 3 && !loaded; attempt += 1) {
+      loaded = await loadPlaylists();
+      if (!isSessionCurrent(context) || dialogId !== addDialogRequest) return;
+    }
+  } catch (error) {
+    if (!isSessionCurrent(context) || dialogId !== addDialogRequest) return;
+    if (error.status !== 401) setMessage(addDialogStatus, error.message || 'No se pudieron cargar tus listas.', 'error');
+    return;
+  }
+  if (!loaded) {
+    setMessage(addDialogStatus, 'No se pudieron cargar tus listas.', 'error');
+    return;
+  }
   if (pendingTrack?.id !== track.id) return;
+  setMessage(addDialogStatus, '');
   if (!playlists.length) {
     const message = document.createElement('p');
     message.textContent = 'Primero crea una lista en “Mis listas”.';
@@ -566,6 +1054,7 @@ async function openAddDialog(track) {
     button.addEventListener('click', () => reportAsync((async () => {
       if (button.disabled) return;
       button.disabled = true;
+      setMessage(addDialogStatus, '');
       const actionContext = captureSession();
       try {
         await authenticatedJson(`/api/playlists/${playlist.id}/tracks`, {
@@ -577,23 +1066,35 @@ async function openAddDialog(track) {
         if (dialogId !== addDialogRequest) return;
         if (pendingTrack?.id !== track.id) return;
         addDialog.close();
-        await loadPlaylists();
+        loadPlaylists().catch(() => {});
+      } catch (error) {
+        if (!isSessionCurrent(actionContext) || dialogId !== addDialogRequest || pendingTrack?.id !== track.id) return;
+        throw error;
       } finally {
         if (isSessionCurrent(actionContext) && button.isConnected) button.disabled = false;
       }
-    })()));
+    })(), addDialogStatus));
     list.append(button);
   });
-  if (dialogId === addDialogRequest) addDialog.showModal();
 }
 
+trackDialog.addEventListener('close', () => { trackMenu = null; });
+[[trackDialogPlay, 'play'], [trackDialogAdd, 'add'], [trackDialogRemove, 'remove']].forEach(([button, action]) => {
+  button.addEventListener('click', () => {
+    const menu = trackMenu;
+    trackDialog.close();
+    if (menu?.[action]) menu[action]();
+  });
+});
+
 addDialog.addEventListener('close', () => {
+  setMessage(addDialogStatus, '');
   addDialogRequest += 1;
   pendingTrack = null;
 });
 
 const deleteButton = document.querySelector('#playlist-delete');
-deleteButton.addEventListener('click', () => reportAsync((async () => {
+deleteButton.addEventListener('click', () => reportDetail((async () => {
   if (deleteButton.disabled || !selectedPlaylist || !confirm(`¿Eliminar la lista “${selectedPlaylist.name}”?`)) return;
   deleteButton.disabled = true;
   const context = captureSession();
@@ -603,13 +1104,7 @@ deleteButton.addEventListener('click', () => reportAsync((async () => {
     await authenticatedJson(`/api/playlists/${playlistId}`, { method: 'DELETE' });
     if (!isSessionCurrent(context) || mutationId !== playlistMutationRequest) return;
     if (selectedPlaylist?.id !== playlistId) return;
-    selectedPlaylist = null;
-    document.querySelector('#playlist-detail-title').textContent = 'Elige una lista';
-    deleteButton.hidden = true;
-    document.querySelector('#playlist-tracks').replaceChildren();
-    document.querySelector('#playlist-empty').hidden = false;
-    document.querySelector('#playlist-empty').textContent = 'Elige una lista de la estantería.';
-    await loadPlaylists();
+    closePlaylistDetail();
   } finally {
     if (isSessionCurrent(context) && deleteButton.isConnected) deleteButton.disabled = false;
   }
@@ -732,17 +1227,50 @@ if ('mediaSession' in navigator) {
 previous.addEventListener('click', () => playRelative(-1));
 next.addEventListener('click', () => playRelative(1));
 toggle.addEventListener('click', () => audio.paused ? playAudio() : audio.pause());
+fullPrevious.addEventListener('click', () => playRelative(-1));
+fullNext.addEventListener('click', () => playRelative(1));
+fullToggle.addEventListener('click', () => audio.paused ? playAudio() : audio.pause());
+nowOpen.addEventListener('click', openFullPlayer);
+playlistBack.addEventListener('click', closePlaylistDetail);
+playlistPlay.addEventListener('click', () => playPlaylist(false));
+playlistShuffle.addEventListener('click', () => playPlaylist(true));
+fullClose.addEventListener('click', closeFullPlayer);
+fullAdd.addEventListener('click', () => {
+  const track = playbackTracks[activeIndex];
+  if (track && !currentDetached) reportAsync(openAddDialog(track));
+});
+document.addEventListener('keydown', event => {
+  if (document.querySelector('dialog[open]')) return;
+  if (!fullPlayer.hidden) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeFullPlayer();
+    } else if (event.key === 'Tab') {
+      trapFullPlayerFocus(event);
+    }
+    return;
+  }
+  if (event.key === 'Escape' && isPlaylistDetailScreen()) closePlaylistDetail();
+});
 audio.addEventListener('ended', () => playRelative(1));
 audio.addEventListener('play', syncPlaying);
+audio.addEventListener('playing', () => setPlayerStatus(''));
 audio.addEventListener('pause', syncPlaying);
-audio.addEventListener('loadedmetadata', () => document.querySelector('#duration').textContent = formatTime(audio.duration));
-audio.addEventListener('timeupdate', () => {
-  document.querySelector('#current').textContent = formatTime(audio.currentTime);
-  progress.value = audio.duration ? (audio.currentTime / audio.duration) * 100 : 0;
+audio.addEventListener('loadedmetadata', syncProgress);
+audio.addEventListener('durationchange', syncProgress);
+audio.addEventListener('timeupdate', syncProgress);
+audio.addEventListener('emptied', syncProgress);
+audio.addEventListener('volumechange', () => {
+  volume.value = audio.volume;
+  fullVolume.value = audio.volume;
 });
-progress.addEventListener('input', () => { if (audio.duration) audio.currentTime = (progress.value / 100) * audio.duration; });
+progress.addEventListener('input', () => seekFrom(progress));
+fullProgress.addEventListener('input', () => seekFrom(fullProgress));
 volume.addEventListener('input', () => { audio.volume = volume.value; });
-audio.volume = volume.value;
+fullVolume.addEventListener('input', () => { audio.volume = fullVolume.value; });
+audio.volume = Number(volume.value);
+volumeSupported = Math.abs(audio.volume - Number(volume.value)) < 0.01;
+fullVolumeRow.hidden = !volumeSupported;
 bootstrap();
 
 if ('serviceWorker' in navigator) {
