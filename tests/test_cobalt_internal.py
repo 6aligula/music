@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from app import server as server_module
 from app.server import (
     BoundedDnsResolver,
     CobaltImporter,
@@ -623,6 +624,31 @@ class ImportManagerObservabilityTests(unittest.TestCase):
             time.sleep(0.01)
         return job
 
+    def test_tells_the_user_why_an_import_failed_without_leaking_details(self):
+        prefix = "No se pudo guardar la canción"
+        cases = {
+            "error.api.youtube.login": f"{prefix}: YouTube ha bloqueado al servidor",
+            "El audio supera el límite de 100 MB": f"{prefix}: El audio supera el límite de 100 MB",
+            "/music/7/secreto.mp3 token=abc": prefix,
+        }
+        for message, expected in cases.items():
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as tmp:
+                class Importer:
+                    def download(self, url, music_dir):
+                        raise ValueError(message)
+
+                manager = ImportManager(Importer(), Path(tmp))
+                with self.assertLogs("elmasarrecho.import", level="ERROR"):
+                    job = self._wait_for(manager, manager.submit("https://example.com/video")["id"])
+                self.assertTrue(job["error"].startswith(expected), job["error"])
+                self.assertNotIn("secreto", job["error"])
+
+    def test_curl_exit_codes_have_their_own_message(self):
+        for code, text in ((63, "límite de 100 MB"), (28, "tardó demasiado"), (22, "genérico")):
+            with self.subTest(code=code), self.assertRaisesRegex(ValueError, text):
+                server_module._raise_for_curl_result(code, "genérico")
+        server_module._raise_for_curl_result(0, "genérico")
+
     def test_logs_phase_and_the_allowed_cobalt_error_code(self):
         class Importer:
             def download(self, url, music_dir):
@@ -634,7 +660,9 @@ class ImportManagerObservabilityTests(unittest.TestCase):
                 queued = manager.submit("https://example.com/video")
                 job = self._wait_for(manager, queued["id"])
         self.assertEqual(job["status"], "error")
-        self.assertEqual(job["error"], "No se pudo guardar la canción")
+        self.assertEqual(
+            job["error"], "No se pudo guardar la canción: el descargador ha fallado (auth.jwt.missing)"
+        )
         log_text = "\n".join(captured.output)
         self.assertIn("error.api.auth.jwt.missing", log_text)
         self.assertIn("phase=download", log_text)

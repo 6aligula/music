@@ -668,6 +668,18 @@ def request_cobalt_internal_with_curl(endpoint: str, payload: dict, expected_bas
     return response
 
 
+MAX_AUDIO_MB = 100
+_AUDIO_TOO_LARGE = f"El audio supera el límite de {MAX_AUDIO_MB} MB"
+_AUDIO_TIMED_OUT = "La descarga tardó demasiado"
+
+
+def _raise_for_curl_result(returncode: int, message: str) -> None:
+    if returncode == 0:
+        return
+    # 63: supera max-filesize; 28: supera max-time o connect-timeout
+    raise ValueError({63: _AUDIO_TOO_LARGE, 28: _AUDIO_TIMED_OUT}.get(returncode, message))
+
+
 def download_with_curl(url: str, destination: Path, max_bytes: int) -> int:
     validated_url = validate_source_url(url)
     parsed = urlsplit(validated_url)
@@ -697,13 +709,12 @@ def download_with_curl(url: str, destination: Path, max_bytes: int) -> int:
         )
     finally:
         os.unlink(config_path)
-    if result.returncode != 0:
-        raise ValueError("Falló la descarga del audio")
+    _raise_for_curl_result(result.returncode, "Falló la descarga del audio")
     total = destination.stat().st_size
     if total <= 0:
         raise ValueError("La descarga llegó vacía")
     if total > max_bytes:
-        raise ValueError("El audio supera el límite de 30 MB")
+        raise ValueError(_AUDIO_TOO_LARGE)
     return total
 
 
@@ -732,13 +743,12 @@ def download_cobalt_tunnel_with_curl(
         )
     finally:
         os.unlink(config_path)
-    if result.returncode != 0:
-        raise ValueError("No se pudo descargar el audio del servicio interno")
+    _raise_for_curl_result(result.returncode, "No se pudo descargar el audio del servicio interno")
     total = destination.stat().st_size
     if total <= 0:
         raise ValueError("La descarga llegó vacía")
     if total > max_bytes:
-        raise ValueError("El audio supera el límite de 30 MB")
+        raise ValueError(_AUDIO_TOO_LARGE)
     return total
 
 
@@ -797,7 +807,7 @@ class CobaltImporter:
     def __init__(
         self,
         endpoints: str | list[str],
-        max_bytes: int = 30 * 1024 * 1024,
+        max_bytes: int = MAX_AUDIO_MB * 1024 * 1024,
         stream_downloader=None,
         api_requester=None,
         attempts: int = 1,
@@ -892,7 +902,8 @@ _import_logger = logging.getLogger("elmasarrecho.import")
 
 _SAFE_IMPORT_ERROR_MESSAGES = {
     "La descarga llegó vacía",
-    "El audio supera el límite de 30 MB",
+    _AUDIO_TOO_LARGE,
+    _AUDIO_TIMED_OUT,
     "No se pudo preparar el audio",
     "No hay instancias de descarga configuradas",
     "No se pudo descargar el audio del servicio interno",
@@ -916,6 +927,44 @@ def _classify_import_error(error: Exception) -> str:
     if message in _SAFE_IMPORT_ERROR_MESSAGES or _SAFE_COBALT_ERROR_CODE.fullmatch(message):
         return message
     return "unclassified"
+
+
+_IMPORT_ERROR_FALLBACK = "No se pudo guardar la canción"
+_COBALT_ERROR_REASONS = {
+    "youtube.login": "YouTube ha bloqueado al servidor porque cree que es un robot. Prueba más tarde o con otra versión",
+    "youtube.token_expired": "YouTube ha rechazado la petición. Prueba más tarde",
+    "youtube.decipher": "YouTube ha cambiado algo y el descargador aún no lo entiende",
+    "youtube.api_error": "YouTube ha cambiado algo y el descargador aún no lo entiende",
+    "youtube.no_matching_format": "YouTube no ofrece un audio compatible para este vídeo",
+    "youtube.no_hls_streams": "YouTube no ofrece un audio compatible para este vídeo",
+    "content.too_long": "El vídeo dura demasiado",
+    "content.video.unavailable": "El vídeo no está disponible o YouTube no deja verlo desde el servidor",
+    "content.video.live": "Es una emisión en directo. Espera a que termine",
+    "content.video.private": "El vídeo es privado",
+    "content.video.age": "El vídeo tiene restricción de edad",
+    "content.video.region": "El vídeo no está disponible en el país del servidor",
+    "content.region": "El vídeo no está disponible en el país del servidor",
+    "content.paid": "El vídeo es de pago",
+    "fetch.rate": "Demasiadas descargas seguidas. Espera un rato",
+    "rate_exceeded": "Demasiadas descargas seguidas. Espera un rato",
+    "fetch.empty": "El enlace no tiene ningún audio",
+    "service.unsupported": "Esa página no es compatible",
+    "link.invalid": "El enlace no es válido",
+    "link.unsupported": "El enlace no es válido",
+    "capacity": "El descargador está ocupado. Prueba en unos minutos",
+    "timed_out": "El descargador ha tardado demasiado. Prueba otra vez",
+}
+
+
+def _public_import_error(category: str) -> str:
+    """Explain a failure to the user, from an already classified (safe) category."""
+    if category == "unclassified":
+        return _IMPORT_ERROR_FALLBACK
+    if category in _SAFE_IMPORT_ERROR_MESSAGES:
+        return f"{_IMPORT_ERROR_FALLBACK}: {category}"
+    code = category.removeprefix("error.api.")
+    reason = _COBALT_ERROR_REASONS.get(code, f"el descargador ha fallado ({code})")
+    return f"{_IMPORT_ERROR_FALLBACK}: {reason}"
 
 
 class ImportManager:
@@ -975,15 +1024,16 @@ class ImportManager:
                 self.pending -= 1
 
     def _fail(self, job_id: str, user_id, phase: str, error: Exception):
+        category = _classify_import_error(error)
         _import_logger.error(
             "import failed job=%s user=%s phase=%s category=%s error_type=%s",
             job_id[:8],
             user_id,
             phase,
-            _classify_import_error(error),
+            category,
             type(error).__name__,
         )
-        self._update(job_id, status="error", error="No se pudo guardar la canción")
+        self._update(job_id, status="error", error=_public_import_error(category))
 
     def _update(self, job_id: str, **values):
         with self.lock:
@@ -1130,7 +1180,13 @@ class MusicHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         with candidate.open("rb") as audio:
             audio.seek(start)
-            self.wfile.write(audio.read(length))
+            # Por trozos: una canción larga entera en memoria tumbaría el servidor
+            while length > 0:
+                chunk = audio.read(min(length, 256 * 1024))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                length -= len(chunk)
 
     def do_POST(self):
         if not self.has_allowed_origin():
